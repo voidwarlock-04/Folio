@@ -2,7 +2,11 @@
 
 Folio is a macOS PDF editor. Click a paragraph to edit it in place, drag handles to resize images, or combine pages from different files. The interface uses Swift, AppKit and PDFKit. A local Python helper uses PyMuPDF to rewrite page content.
 
-## Build and run
+## Download
+
+[Get the Apple Silicon disk image](https://github.com/voidwarlock-04/Folio/releases/tag/v0.1.0) for macOS 15 or later. Drag Folio to Applications. The preview includes its own Python runtime and is ad-hoc signed. Apple has not notarized it. See [release notes](RELEASE.md) for details.
+
+## Development build
 
 Tested on Apple Silicon with Swift 6.4 and the Python 3.9 interpreter provided by Apple’s Command Line Tools. Install the tools with `xcode-select --install` if needed. From the repository directory, run
 

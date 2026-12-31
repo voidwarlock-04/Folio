@@ -548,8 +548,13 @@ struct Problem: LocalizedError {
 }
 func engine(_ bytes:Data,_ query:[String:Any]) throws -> Data {
     let process = Process(), input = Pipe(), output = Pipe()
-    process.executableURL = URL(fileURLWithPath:"/usr/bin/python3")
-    process.arguments = ["-I","-B",Bundle.main.resourceURL!.appendingPathComponent("edit.py").path]
+    let helper = Bundle.main.resourceURL!.appendingPathComponent("engine/engine")
+    if FileManager.default.isExecutableFile(atPath:helper.path) {
+        process.executableURL = helper
+    } else {
+        process.executableURL = URL(fileURLWithPath:"/usr/bin/python3")
+        process.arguments = ["-I","-B",Bundle.main.resourceURL!.appendingPathComponent("edit.py").path]
+    }
     process.standardInput = input
     process.standardOutput = output
     var request = try JSONSerialization.data(withJSONObject:query)
@@ -561,7 +566,7 @@ func engine(_ bytes:Data,_ query:[String:Any]) throws -> Data {
     let result = output.fileHandleForReading.readDataToEndOfFile()
     process.waitUntilExit()
     if let info = try? JSONSerialization.jsonObject(with:result) as? [String:Any],let msg = info["error"] as? String {throw Problem(message:msg)}
-    guard !result.isEmpty,process.terminationStatus==0 else {throw Problem(message:"The local PDF editor could not run. Check the Command Line Tools installation.")}
+    guard !result.isEmpty,process.terminationStatus==0 else {throw Problem(message:"The local PDF editor could not run. Check the Folio installation.")}
     return result
 }
 extension Document {
