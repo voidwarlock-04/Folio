@@ -1,0 +1,17 @@
+#!/bin/sh
+set -eu
+cd "$(dirname "$0")"
+app=build/Folio.app
+res="$app/Contents/Resources"
+mkdir -p "$res" "$app/Contents/MacOS"
+cp Info.plist "$app/Contents/"
+cp edit.py Folio.icns LICENSE "$res/"
+/usr/bin/python3 -m pip install --disable-pip-version-check --no-compile --only-binary=:all: --target "$res" --upgrade -r requirements.txt
+swiftc -module-cache-path build/modules main.swift -o "$app/Contents/MacOS/Folio"
+codesign --force --sign - "$app"
+codesign --verify "$app"
+if [ "${1:-}" = "--test" ]; then
+    "$app/Contents/MacOS/Folio" --test
+    "$app/Contents/MacOS/Folio" --window-test
+    PYTHONPATH="$res" /usr/bin/python3 -B test_editor.py
+fi
