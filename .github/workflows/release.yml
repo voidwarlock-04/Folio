@@ -2,13 +2,13 @@ name: Publish Folio
 on:
   push:
     branches: [main]
-    paths: [release.sh]
+    paths: [release.sh, '.github/workflows/release.yml']
   workflow_dispatch:
 permissions:
   contents: write
 jobs:
   release:
-    runs-on: macos-15
+    runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -19,4 +19,5 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          if gh release view v0.1.0 >/dev/null 2>&1; then exit 0; fi
           gh release create v0.1.0 build/Folio-0.1.0-arm64.dmg build/SHA256SUMS --target "$GITHUB_SHA" --title "Folio 0.1.0 for Apple Silicon" --notes-file RELEASE.md --prerelease
