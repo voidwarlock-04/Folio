@@ -2,22 +2,49 @@ name: Publish Folio
 on:
   push:
     branches: [main]
-    paths: [release.sh, '.github/workflows/release.yml']
+    paths: [release.sh, '.github/workflows/release.yml', Info.plist]
   workflow_dispatch:
 permissions:
   contents: write
+concurrency:
+  group: folio-release
+  cancel-in-progress: false
 jobs:
   release:
     runs-on: macos-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - run: sh release.sh
-      - name: Publish tested image
+      - name: Read the app version
+        run: |
+          version=$(plutil -extract CFBundleShortVersionString raw Info.plist)
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+      - name: Build, test and verify the app and symbols
+        run: |
+          sh release.sh
+          (cd build && shasum -a 256 -c SHA256SUMS)
+      - name: Archive debug symbols with the workflow run
+        uses: actions/upload-artifact@v4
+        with:
+          name: Folio-${{ env.VERSION }}-arm64-symbols
+          path: |
+            build/*.dSYM.zip
+            build/SHA256SUMS
+          if-no-files-found: error
+      - name: Publish matching disk image, debug symbols and checksums
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          if gh release view v0.1.0 >/dev/null 2>&1; then exit 0; fi
-          gh release create v0.1.0 build/Folio-0.1.0-arm64.dmg build/SHA256SUMS --target "$GITHUB_SHA" --title "Folio 0.1.0 for Apple Silicon" --notes-file RELEASE.md --prerelease
+          tag="v$VERSION"
+          name="build/Folio-$VERSION-arm64"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            echo "This version already exists. Keep its original binary and symbols together."
+            exit 0
+          fi
+          gh release create "$tag" "$name.dmg" "$name.dSYM.zip" build/SHA256SUMS \
+            --target "$GITHUB_SHA" --title "Folio $VERSION for Apple Silicon" \
+            --notes-file RELEASE.md --prerelease

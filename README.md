@@ -4,7 +4,7 @@ Folio is a macOS PDF editor. Click a paragraph to edit it in place, drag handles
 
 ## Download
 
-[Get the Apple Silicon disk image](https://github.com/voidwarlock-04/Folio/releases/tag/v0.1.0) for macOS 15 or later. Drag Folio to Applications. The preview includes its own Python runtime and is ad-hoc signed. Apple has not notarized it. See [release notes](RELEASE.md) for details.
+[Get the Apple Silicon disk image](https://github.com/voidwarlock-04/Folio/releases) for macOS 15 or later. Drag Folio to Applications. The preview includes its own Python runtime and is ad-hoc signed. Apple has not notarized it. See [release notes](RELEASE.md) for details.
 
 ## Development build
 
@@ -23,13 +23,29 @@ The build downloads a pinned PyMuPDF wheel into the app bundle and signs the app
 - Choose **Edit Image** to resize, replace or delete an embedded bitmap. Use **Add Image** for PNG and JPEG files.
 - Use **Select** to highlight text. Look under **More** for page commands in narrow windows.
 
+## Recovering unsaved work
+
+Folio checkpoints page edits, annotations, applied text and image changes, pending inline text, and completed resize gestures. If Folio exits unexpectedly, launch it again. Choose **Recover** for an untitled copy, **Later** to be reminded on the next launch, or **Discard** to delete that recovery copy. Save the recovered PDF under a new name. Folio never writes the recovery file over the original.
+
+Recovery copies include real PDF content and pending text. They live under `~/Library/Application Support/Folio/Recovery` in owner-only directories, separate from diagnostics. These files are not encrypted by Folio. They are removed after a successful save, a normal document close, or confirmed discard. Save regularly. An interrupted write, disk failure or a crash before a checkpoint can still lose edits.
+
+## Reporting a problem
+
+**Help → Export Diagnostics** saves a local JSON report. It includes Folio and macOS versions, CPU architecture, UTC timestamps, event names, fixed error categories and numeric error codes. Folio keeps up to 400 events from the last 14 days in `~/Library/Logs/Folio/Events.json`, pruning when it records new events. It excludes document contents, names and paths, searches, raw errors, recovery copies and system crash reports. Nothing uploads automatically.
+
+**Help → Report a Bug** opens [a new GitHub issue](https://github.com/voidwarlock-04/Folio/issues/new). Include what you expected, the steps to reproduce it, and what happened. Issues are public. Review your diagnostics before attaching them and avoid sharing sensitive PDFs.
+
 ## Limitations
 
 Use Save As and check the result before replacing an original. Paragraph detection works best on left-aligned text with a consistent style. Mixed fonts, complex layouts and subset fonts can limit editing. Helvetica substitution is optional. Scans require external OCR. Encrypted PDFs are unsupported. Editing can invalidate digital signatures.
 
 ## Development
 
-The build script runs PDF serialization and native window checks with `--test`, then runs `test_editor.py` on a generated PDF. Run in a logged-in macOS desktop session. Build products live in `build/`. Keep test documents synthetic and exclude personal files from contributions.
+The build script runs PDF serialization and native window checks with `--test`, then runs `test_editor.py` on a generated PDF. Run in a logged-in macOS desktop session. The support test exits a child process without a normal close, restores synthetic documents in the parent, then checks retention, permissions and diagnostic exports. It uses an isolated temporary directory.
+
+For a standalone Apple Silicon release, run `sh release.sh` with Python 3.12 and the macOS Command Line Tools. The build compares the signed executable UUID with the generated Swift dSYM and checks the line table before packaging. The release workflow keeps the matching disk image, dSYM zip and SHA256SUMS together. Increment the version in Info.plist and update RELEASE.md before releasing. To investigate a crash, unzip the symbols for that exact release and compare `dwarfdump --uuid Folio.app.dSYM` with the Folio image UUID in the macOS crash report. A different build of the same version can have a different UUID.
+
+Build products live in `build/`. Keep test documents synthetic and exclude personal files from contributions.
 
 ## License
 

@@ -27,6 +27,30 @@ func insert(_ source:PDFDocument, into doc:PDFDocument, at index:Int) {
 }
 @objc(FolioDocument) class Document:NSDocument {
     var pdf = PDFDocument()
+    var recovery: RecoveryJournal?
+    var appliedChanges = false
+    var needsPDFSnapshot = false
+    var recoveryWarning = false
+    override var isDocumentEdited: Bool { view.dirty || super.isDocumentEdited }
+
+    override func save(to url: URL, ofType typeName: String, for operation: NSDocument.SaveOperationType,
+                       completionHandler: @escaping (Error?) -> Void) {
+        super.save(to: url, ofType: typeName, for: operation) { error in
+            if let error = error {
+                Diagnostics.shared.failure(.saveFailed, error)
+            } else if operation == .saveOperation || operation == .saveAsOperation {
+                Diagnostics.shared.record(.saved)
+                if !self.isDocumentEdited { self.clearRecovery() }
+            }
+            completionHandler(error)
+        }
+    }
+
+    override func close() {
+        clearRecovery()
+        super.close()
+    }
+
     let view = Canvas()
     let thumbs = PDFThumbnailView()
     let search = NSSearchField()
@@ -35,13 +59,24 @@ func insert(_ source:PDFDocument, into doc:PDFDocument, at index:Int) {
         pdf.insert(blank(),at:0)
     }
     override func read(from data:Data,ofType typeName:String) throws {
-        guard let d = PDFDocument(data:data), !d.isEncrypted,d.pageCount>0 else {throw CocoaError(.fileReadCorruptFile)}
+        guard let d = PDFDocument(data:data), d.pageCount>0 else {
+            Diagnostics.shared.record(.invalidPDF)
+            throw CocoaError(.fileReadCorruptFile)
+        }
+        guard !d.isEncrypted else {
+            Diagnostics.shared.record(.encryptedPDF)
+            throw Problem(message: "Folio cannot open encrypted PDFs.")
+        }
+        Diagnostics.shared.record(.opened)
         pdf = d
         view.document = d
     }
     override func data(ofType typeName:String) throws -> Data {
         if view.dirty {view.commit();if view.dirty {throw CocoaError(.userCancelled)}}
-        guard let data = pdf.dataRepresentation() else {throw CocoaError(.fileWriteUnknown)}
+        guard let data = pdf.dataRepresentation() else {
+            Diagnostics.shared.record(.serializationFailed)
+            throw CocoaError(.fileWriteUnknown)
+        }
         return data
     }
     override func canClose(withDelegate delegate:Any,shouldClose shouldCloseSelector:Selector?,contextInfo:UnsafeMutableRawPointer?) {
@@ -91,17 +126,22 @@ func insert(_ source:PDFDocument, into doc:PDFDocument, at index:Int) {
         view.go(to:hit)
     }
     func snapshot() -> Bool {
-        guard let data = pdf.dataRepresentation(),let page = view.currentPage else {return false}
+        guard let data = pdf.dataRepresentation(),let page = view.currentPage else {
+            Diagnostics.shared.record(.serializationFailed)
+            return false
+        }
         let i = pdf.index(for:page)
         undoManager?.registerUndo(withTarget:self) { target in
-            guard target.snapshot(),let restored = PDFDocument(data:data) else {return}
+            guard target.snapshot(),let restored = PDFDocument(data:data) else {Diagnostics.shared.record(.undoFailed);return}
             target.pdf = restored
             target.refresh(i)
         }
         return true
     }
     func refresh(_ i:Int) {
-        view.cancelEdit()
+        view.resetEdit()
+        appliedChanges = true
+        checkpoint(pdfChanged: true)
         view.document = nil
         view.document = pdf
         view.go(to:pdf.page(at:min(i,pdf.pageCount-1))!)
@@ -149,7 +189,7 @@ func insert(_ source:PDFDocument, into doc:PDFDocument, at index:Int) {
             let panel = NSOpenPanel()
             panel.allowedContentTypes = [.pdf]
             guard panel.runModal() == .OK,let url = panel.url else {return}
-            guard let source = PDFDocument(url:url),!source.isEncrypted,source.pageCount>0,snapshot() else {NSSound.beep();return}
+            guard let source = PDFDocument(url:url),!source.isEncrypted,source.pageCount>0,snapshot() else {Diagnostics.shared.record(.insertFailed);NSSound.beep();return}
             i += 1
             insert(source,into:pdf,at:i)
         case "Blank":
@@ -172,7 +212,11 @@ func insert(_ source:PDFDocument, into doc:PDFDocument, at index:Int) {
     }
 }
 class Delegate:NSObject,NSApplicationDelegate {
+    func applicationShouldOpenUntitledFile(_ sender: NSApplication) -> Bool { false }
+    func applicationWillTerminate(_ notification: Notification) { Diagnostics.shared.record(.stopped) }
     func applicationDidFinishLaunching(_ notification:Notification) {
+        Diagnostics.shared.record(.started)
+        Document.offerRecovery()
         if NSDocumentController.shared.documents.isEmpty {NSDocumentController.shared.newDocument(nil)}
         NSApp.activate(ignoringOtherApps:true)
     }
@@ -204,6 +248,11 @@ for (title,commands) in [("Folio",["Quit Folio|terminate:|q"]),("File",["New|new
     }
 }
 app.mainMenu = menu
+delegate.addHelp(to:menu)
+if CommandLine.arguments.contains("--support-test") {
+    try SupportTests.run()
+    exit(0)
+}
 _ = NSDocumentController.shared
 if CommandLine.arguments.contains("--window-test") {
     let sample = PDFDocument(); sample.insert(blank(),at:0)
@@ -277,6 +326,8 @@ if CommandLine.arguments.contains("--window-test") {
         precondition(!doc.pdf.string!.contains("Edited"))
         print("Inline editing and resize passed")
     }
+    doc.clearRecovery()
+    try? FileManager.default.removeItem(at: LocalFiles.library)
     exit(0)
 }
 app.run()
@@ -337,6 +388,11 @@ class Canvas:PDFView,NSTextViewDelegate {
         cancelEdit()
     }
     @objc func cancelEdit() {
+        let wasDirty = dirty
+        resetEdit()
+        if wasDirty { owner?.cancelDraft() }
+    }
+    func resetEdit() {
         if editor != nil {window?.makeFirstResponder(self)}
         editor?.removeFromSuperview()
         preview = nil
@@ -397,7 +453,12 @@ class Canvas:PDFView,NSTextViewDelegate {
                 let i = e.characterIndexForInsertion(at:e.convert(pos,from:self))
                 e.setSelectedRange(NSRange(location:min(i,e.string.utf16.count),length:0))
             }
-        } catch {cancelEdit();NSSound.beep();toolTip = error.localizedDescription}
+        } catch {
+            Diagnostics.shared.failure(.inlineEditFailed, error)
+            cancelEdit()
+            NSSound.beep()
+            toolTip = error.localizedDescription
+        }
     }
     func presentBox() {
         guard let host = documentView else {return}
@@ -458,6 +519,7 @@ class Canvas:PDFView,NSTextViewDelegate {
     func textDidChange(_ notification:Notification) {
         dirty = true
         layoutBox()
+        owner?.checkpoint()
     }
     @objc func layoutBox() {
         guard let page = pageRef,let host = documentView,let bar = strip else {return}
@@ -516,6 +578,7 @@ class Canvas:PDFView,NSTextViewDelegate {
     }
     override func mouseUp(with event:NSEvent) {
         if mode=="Select" {super.mouseUp(with:event)}
+        if drag != nil && dirty {owner?.checkpoint()}
         drag = nil
     }
     @objc func commit() {
@@ -536,10 +599,14 @@ class Canvas:PDFView,NSTextViewDelegate {
             let data = try engine(bytes,q)
             guard let output = PDFDocument(data:data),output.pageCount==doc.pdf.pageCount,doc.snapshot() else {throw Problem(message:"Could not save this change.")}
             let i = doc.pdf.index(for:page)
-            cancelEdit()
+            resetEdit()
             doc.pdf = output
             doc.refresh(i)
-        } catch {NSAlert(error:error).runModal();if let e = editor {window?.makeFirstResponder(e)}}
+        } catch {
+            Diagnostics.shared.failure(.inlineEditFailed, error)
+            NSAlert(error:error).runModal()
+            if let e = editor {window?.makeFirstResponder(e)}
+        }
     }
 }
 struct Problem: LocalizedError {
@@ -557,16 +624,41 @@ func engine(_ bytes:Data,_ query:[String:Any]) throws -> Data {
     }
     process.standardInput = input
     process.standardOutput = output
+    // External PDF parser warnings may contain user data.
+    process.standardError = FileHandle.nullDevice
     var request = try JSONSerialization.data(withJSONObject:query)
     request.append(10)
     request.append(bytes)
-    try process.run()
-    try input.fileHandleForWriting.write(contentsOf:request)
-    try input.fileHandleForWriting.close()
+    do { try process.run() }
+    catch {
+        Diagnostics.shared.failure(.engineLaunch, error)
+        throw error
+    }
+    do {
+        try input.fileHandleForWriting.write(contentsOf: request)
+        try input.fileHandleForWriting.close()
+    } catch {
+        try? input.fileHandleForWriting.close()
+        Diagnostics.shared.failure(.engineIO, error)
+        throw error
+    }
     let result = output.fileHandleForReading.readDataToEndOfFile()
     process.waitUntilExit()
-    if let info = try? JSONSerialization.jsonObject(with:result) as? [String:Any],let msg = info["error"] as? String {throw Problem(message:msg)}
-    guard !result.isEmpty,process.terminationStatus==0 else {throw Problem(message:"The local PDF editor could not run. Check the Folio installation.")}
+    guard process.terminationStatus == 0 else {
+        Diagnostics.shared.record(process.terminationReason == .uncaughtSignal ? .engineSignal : .engineExit,
+                                  code: Int(process.terminationStatus))
+        throw Problem(message:"The local PDF editor could not run. Check the Folio installation.")
+    }
+    if let info = try? JSONSerialization.jsonObject(with:result) as? [String:Any] {
+        if let message = info["error"] as? String {
+            let detail = Diagnostics.Detail(rawValue: info["reason"] as? String ?? "") ?? .unexpected
+            Diagnostics.shared.record(.engineRejected, detail)
+            throw Problem(message: message)
+        }
+    } else if !result.starts(with: Data("%PDF-".utf8)) {
+        Diagnostics.shared.record(.engineResponse, .malformedResponse)
+        throw Problem(message: "The PDF editor returned an invalid response.")
+    }
     return result
 }
 extension Document {
@@ -612,7 +704,10 @@ extension Document {
             guard let doc = PDFDocument(data:result),doc.pageCount == pdf.pageCount,snapshot() else {throw Problem(message:"Could not apply edit.")}
             pdf = doc
             refresh(index)
-        } catch {NSAlert(error:error).runModal()}
+        } catch {
+            Diagnostics.shared.failure(.imageFailed, error)
+            NSAlert(error:error).runModal()
+        }
     }
 }
 

@@ -2,8 +2,13 @@ import sys,json,os
 sys.path.insert(0,os.path.dirname(__file__))
 import pymupdf as m
 m.TOOLS.set_small_glyph_heights(True)
-def check(ok,msg):
-    if not ok: raise ValueError(msg)
+class EditError(ValueError):
+    def __init__(self, message, reason):
+        super().__init__(message)
+        self.reason = reason
+
+def check(ok, msg, reason='invalidData'):
+    if not ok: raise EditError(msg, reason)
 def psname(data):
     import struct
     def ushort(offset): return struct.unpack_from('>H',data,offset)[0]
@@ -21,15 +26,15 @@ def edit(d,q):
     point=m.Point(q['x'],q['y'])
     box=p.rect*p.derotation_matrix
     mode=q['mode']
-    check(not any(a.type[0]==12 for a in p.annots()),'This page has pending redactions.')
+    check(not any(a.type[0]==12 for a in p.annots()),'This page has pending redactions.', 'redactions')
     if mode=='Edit Text':
         blocks=p.get_text('dict',flags=m.TEXTFLAGS_DICT & ~m.TEXT_PRESERVE_IMAGES)['blocks']
         allspans=[(b,i,s) for b in blocks for i,l in enumerate(b.get('lines',[])) for s in l['spans']]
         hits=[t for t in allspans if point in m.Rect(t[2]['bbox'])]
-        check(len(hits)==1,'Click on one horizontal text run.')
+        check(len(hits)==1,'Click on one horizontal text run.', 'noTextHit')
         b,i,s=hits[0]
         lines=b['lines']
-        check(lines[i]['dir']==(1,0),'Rotated text is unsupported.')
+        check(lines[i]['dir']==(1,0),'Rotated text is unsupported.', 'unsupportedOrientation')
         group=[s]
         for step in (-1,1):
             j=i+step
@@ -59,7 +64,7 @@ def edit(d,q):
         others=[m.Rect(t['bbox']) for _,_,t in allspans if t not in group]
         text=q['text']
         size=q['size']
-        check(1<=size<=300,'Choose a size between 1 and 300 pt.')
+        check(1<=size<=300,'Choose a size between 1 and 300 pt.', 'invalidSize')
         x,y=q.get('anchor',[r.x0,r.y0])
         width=q.get('width',box.x1-x)
         font=None
@@ -73,8 +78,8 @@ def edit(d,q):
                 buf=local
                 font=m.Font(fontbuffer=buf)
         if text and (not font or any(not font.has_glyph(ord(c)) for c in text if not c.isspace()) or (not buf and any(ord(c)>255 for c in text))):
-            check(q.get('fallback'),'Font unavailable or missing glyphs. Enable Helvetica substitution to continue.')
-            check(all(ord(c)<=255 for c in text),'Helvetica substitution supports Latin-1 only.')
+            check(q.get('fallback'),'Font unavailable or missing glyphs. Enable Helvetica substitution to continue.', 'unsupportedFont')
+            check(all(ord(c)<=255 for c in text),'Helvetica substitution supports Latin-1 only.', 'unsupportedFont')
             name='Helvetica'
             buf=None
             font=m.Font(fontname=name)
@@ -89,17 +94,17 @@ def edit(d,q):
                     rows.append(row)
                     row=word
                 else: row=test
-                check(font.text_length(row,fontsize=size)<=width+.25,'A word exceeds the frame. Increase width or reduce type size.')
+                check(font.text_length(row,fontsize=size)<=width+.25,'A word exceeds the frame. Increase width or reduce type size.', 'editOutsidePage')
             rows.append(row)
         for j,row in enumerate(rows):
             if not row: continue
             top=y+j*leading*size
             target=m.Rect(x,top,x+font.text_length(row,fontsize=size),top+size)
-            check(box.contains(target) and not any(target.intersects(t) for t in others),'Reflow would overlap other text or leave the page.')
+            check(box.contains(target) and not any(target.intersects(t) for t in others),'Reflow would overlap other text or leave the page.', 'overlap')
         for t in group:
             a=m.Rect(t['bbox'])
             inner=a+(.05,a.height*.35,-.05,-a.height*.35)
-            check(not inner.is_empty and not any(inner.intersects(z) for z in others),'Text overlaps another run.')
+            check(not inner.is_empty and not any(inner.intersects(z) for z in others),'Text overlaps another run.', 'overlap')
             p.add_redact_annot(inner,fill=False)
         p.apply_redactions(images=0,graphics=0,text=0)
         if buf and rows:
@@ -113,16 +118,16 @@ def edit(d,q):
             images=p.get_image_info(xrefs=True)
             rects=[m.Rect(x['bbox']) for x in images]
             hits=[r for r in rects if point in r]
-            check(len(hits)==1,'Click a single embedded bitmap image.')
+            check(len(hits)==1,'Click a single embedded bitmap image.', 'noImageHit')
             r=hits[0]
             if 'path' not in q: return dict(width=r.width,height=r.height,rect=list(r))
             if 'target' in q:
                 im=images[rects.index(r)]
                 a,b,c,e,_,_=im['transform']
                 target=m.Rect(q['target'])
-                check(im['xref'] and a>0 and e>0 and b==c==0,'Only upright embedded images can be resized.')
-                check(box.contains(target) and not any(t!=r and t.intersects(target) for t in rects),'Resize inside the page without covering another image.')
-            check(not any(t is not r and t.intersects(r) for t in rects),'Overlapping images cannot be edited separately.')
+                check(im['xref'] and a>0 and e>0 and b==c==0,'Only upright embedded images can be resized.', 'unsupportedOrientation')
+                check(box.contains(target) and not any(t!=r and t.intersects(target) for t in rects),'Resize inside the page without covering another image.', 'overlap')
+            check(not any(t is not r and t.intersects(r) for t in rects),'Overlapping images cannot be edited separately.', 'overlap')
             p.add_redact_annot(r,fill=False)
             p.apply_redactions(images=1,graphics=0,text=1)
             p=d.reload_page(p)
@@ -136,7 +141,7 @@ def edit(d,q):
             if mode=='Add Image':
                 point=m.Point(min(point.x,box.x1-w),min(point.y,box.y1-h))
             target=m.Rect(point.x,point.y,point.x+w,point.y+h)
-            check(w>=1 and box.contains(target),'Reduce image width to fit the page.')
+            check(w>=1 and box.contains(target),'Reduce image width to fit the page.', 'editOutsidePage')
             p.insert_image(target,stream=pix.tobytes('png'))
     return d.tobytes(garbage=4,deflate=True)
 if __name__=='__main__':
@@ -144,4 +149,7 @@ if __name__=='__main__':
         q=json.loads(sys.stdin.buffer.readline())
         out=edit(m.open(stream=sys.stdin.buffer.read(),filetype='pdf'),q)
         sys.stdout.buffer.write(out if isinstance(out,bytes) else json.dumps(out).encode())
-    except Exception as e: sys.stdout.write(json.dumps(dict(error=str(e))))
+    except EditError as e:
+        sys.stdout.write(json.dumps(dict(error=str(e), reason=e.reason)))
+    except Exception:
+        sys.stdout.write(json.dumps(dict(error='The PDF engine could not complete this edit.', reason='unexpected')))

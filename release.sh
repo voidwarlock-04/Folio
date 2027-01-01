@@ -3,16 +3,19 @@ set -eu
 cd "$(dirname "$0")"
 test "$(uname -m)" = arm64
 export MACOSX_DEPLOYMENT_TARGET=15.0
+version=$(plutil -extract CFBundleShortVersionString raw Info.plist)
+name="Folio-$version-arm64"
 python3 -m venv build/release-env
 . build/release-env/bin/activate
 python -m pip install -r requirements.txt pyinstaller==6.14.2
 python test_editor.py
-stage=$(mktemp -d)
+scratch=$(mktemp -d /private/tmp/FolioRelease.XXXXXXXX)
+trap 'python -c "import shutil,sys; shutil.rmtree(sys.argv[1])" "$scratch"' EXIT
+stage="$scratch/disk"
 app="$stage/Folio.app"
 res="$app/Contents/Resources"
 mkdir -p "$res" "$app/Contents/MacOS"
 cp Info.plist "$app/Contents/"
-plutil -insert CFBundleShortVersionString -string 0.1.0 "$app/Contents/Info.plist"
 plutil -insert LSMinimumSystemVersion -string 15.0 "$app/Contents/Info.plist"
 cp Folio.icns LICENSE RELEASE.md "$res/"
 python -m PyInstaller -y --onedir --name engine --collect-all pymupdf --distpath "$res" --specpath build --workpath build/freeze edit.py
@@ -26,14 +29,34 @@ import pymupdf
 print("MuPDF source https://github.com/ArtifexSoftware/mupdf/tree/"+pymupdf.VersionFitz)
 print("PyInstaller 6.14.2 bootloader and license exception https://github.com/pyinstaller/pyinstaller/tree/v6.14.2")
 PY
-swiftc -O main.swift -o "$app/Contents/MacOS/Folio"
+# Compile from a neutral temporary path so DWARF never names a developer's home.
+cp main.swift Diagnostics.swift Recovery.swift SupportTests.swift "$scratch/"
+(
+    cd "$scratch"
+    export TMPDIR="$scratch/"
+    swiftc -g -O -module-cache-path modules main.swift Diagnostics.swift Recovery.swift SupportTests.swift -o Folio
+    mv Folio.dSYM Folio.app.dSYM
+)
+symbols="$scratch/Folio.app.dSYM"
+bin="$app/Contents/MacOS/Folio"
+cp "$scratch/Folio" "$bin"
+strip -S "$bin"
 codesign --force --sign - "$app"
 codesign --verify --deep --strict "$app"
-"$app/Contents/MacOS/Folio" --test
-"$app/Contents/MacOS/Folio" --window-test
+uuid=$(dwarfdump --uuid "$bin" | awk '{print $2}')
+test -n "$uuid"
+test "$uuid" = "$(dwarfdump --uuid "$symbols" | awk '{print $2}')"
+dwarfdump --debug-line "$symbols" > "$scratch/lines.txt"
+grep -q 'main.swift' "$scratch/lines.txt"
+grep -q 'Recovery.swift' "$scratch/lines.txt"
+echo "Verified app and dSYM UUID $uuid"
+ditto -c -k --keepParent --norsrc --noextattr "$symbols" "build/$name.dSYM.zip"
+"$bin" --test
+"$bin" --window-test
+"$bin" --support-test
 ln -s /Applications "$stage/Applications"
 cp RELEASE.md "$stage/"
-dmg=build/Folio-0.1.0-arm64.dmg
+dmg="build/$name.dmg"
 hdiutil create -ov -volname Folio -srcfolder "$stage" -format UDZO -fs HFS+ "$dmg"
 hdiutil verify "$dmg"
-(cd build && shasum -a 256 Folio-0.1.0-arm64.dmg > SHA256SUMS)
+(cd build && shasum -a 256 "$name.dmg" "$name.dSYM.zip" > SHA256SUMS)
