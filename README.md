@@ -15,13 +15,17 @@ sh build.sh --test
 open build/Folio.app
 ```
 
-The build downloads a pinned PyMuPDF wheel into the app bundle and signs the app locally. It requires an internet connection during installation. Keep the Command Line Tools installed because the app uses `/usr/bin/python3` at runtime. The app is not notarized.
+Use an SDK for macOS 26 or newer. The build downloads pinned PyMuPDF and FontTools wheels into the app bundle and signs the app locally. It requires an internet connection during installation. Keep the Command Line Tools installed because the app uses `/usr/bin/python3` at runtime. The app is not notarized.
 
-## Editing
+## The workspace
 
-- Choose **Edit Text** and click horizontal text. Drag the side handles to wrap words or the corners to scale the type. Press **⌘Return** to apply or **Escape** to cancel.
-- Choose **Edit Image** to resize, replace or delete an embedded bitmap. Use **Add Image** for PNG and JPEG files.
-- Use **Select** to highlight text. Look under **More** for page commands in narrow windows.
+Folio uses native Liquid Glass materials on macOS 26 and later. macOS 15 uses visual effects with the same layout. The system appearance and accessibility settings control the rendering. Use the buttons at the top or **⌘1**, **⌘2**, **⌘3** to switch modes.
+
+- **Read** — Navigate with the page sidebar and its list menu. Open Find with **⌘F**. Click a zoom percentage for presets, or use the corner icon to fit the page. The info button shows document details. Share opens the macOS share picker.
+- **Edit** — The T and photo tools edit existing content. Click an empty area to add text or a PNG/JPEG. Choose **Edit → Add Text** or **Add Image** for explicit insertion. Drag side handles to rewrap a paragraph or stretch an image, and corners to scale. Adjust fonts, size, color, alignment, and line spacing in the inspector. **⌘Return** applies the edit and **Escape** cancels. Use the pen for freehand ink and the highlighter on selectable text. The info button controls their color and the pen width.
+- **Organize** — Use ⌘-click, Shift-click or ⌘A to select multiple pages. Drag the selection to reorder it or use Option and the left or right arrow key. Insert a PDF or blank page after the selection, rotate clockwise, extract a copy to a new PDF, or delete selected pages. A double-click returns to the chosen page in Read.
+
+**⌘0** toggles the sidebar. **⌘I** toggles the inspector. At smaller window sizes controls adapt to the available space. Use the View menu for any toolbar items that move into the overflow menu.
 
 ## Recovering unsaved work
 
@@ -41,7 +45,7 @@ Use Save As and check the result before replacing an original. Paragraph detecti
 
 ## Development
 
-The build script runs PDF serialization and native window checks with `--test`, then runs `test_editor.py` on a generated PDF. Run in a logged-in macOS desktop session. The support test exits a child process without a normal close, restores synthetic documents in the parent, then checks retention, permissions and diagnostic exports. It uses an isolated temporary directory.
+The build script exercises grid operations, image placement, text formatting, ink, highlighting, search, sharing preparation, PDF serialization and native window checks with `--test`, then runs `test_editor.py` on a generated PDF. Run in a logged-in macOS desktop session. The support test exits a child process without a normal close, restores synthetic documents in the parent, then checks retention, permissions and diagnostic exports. It uses an isolated temporary directory.
 
 For a standalone Apple Silicon release, run `sh release.sh` with Python 3.12 and the macOS Command Line Tools. The build compares the signed executable UUID with the generated Swift dSYM and checks the line table before packaging. The release workflow keeps the matching disk image, dSYM zip and SHA256SUMS together. Increment the version in Info.plist and update RELEASE.md before releasing. To investigate a crash, unzip the symbols for that exact release and compare `dwarfdump --uuid Folio.app.dSYM` with the Folio image UUID in the macOS crash report. A different build of the same version can have a different UUID.
 
@@ -50,3 +54,5 @@ Build products live in `build/`. Keep test documents synthetic and exclude perso
 ## License
 
 Folio is licensed under the [GNU Affero General Public License version 3 only](LICENSE) (AGPL-3.0-only). The build fetches [PyMuPDF 1.25.5](https://pypi.org/project/PyMuPDF/1.25.5/) from Artifex under its open-source AGPL license. See the [upstream source](https://github.com/pymupdf/PyMuPDF/tree/1.25.5).
+
+The release includes [FontTools](https://github.com/fonttools/fonttools) for font collection support. Its license and notices are included in ThirdParty.txt in the app bundle.

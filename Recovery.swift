@@ -4,7 +4,7 @@ import Darwin
 
 // Recovery is private document storage. Never pass this data to Diagnostics.
 struct PendingEdit: Codable {
-    enum Kind: String, Codable { case text = "Edit Text", image = "Edit Image" }
+    enum Kind: String, Codable { case text = "Edit Text", image = "Edit Image", add = "Add Text" }
     let kind: Kind
     let page: Int
     let x: Double
@@ -13,6 +13,7 @@ struct PendingEdit: Codable {
     let text: String?
     let size: Double
     let fallback: Bool
+    var format: TextStyle? = nil
 }
 
 final class RecoveryJournal {
@@ -225,7 +226,7 @@ extension Canvas {
               let kind = PendingEdit.Kind(rawValue: action), let page = query["page"] as? Int,
               let x = query["x"] as? CGFloat, let y = query["y"] as? CGFloat else { return nil }
         return PendingEdit(kind: kind, page: page, x: x, y: y, rect: rect,
-                           text: editor?.string, size: size, fallback: fallback.state == .on)
+                           text: editor?.string, size: size, fallback: fallback.state == .on, format:style)
     }
 
     func restoreDraft(_ draft: PendingEdit) throws {
@@ -233,20 +234,27 @@ extension Canvas {
               let page = pdf.page(at: draft.page), let bytes = pdf.dataRepresentation(),
               !draft.rect.isEmpty, draft.size.isFinite, draft.size > 0 else { throw CocoaError(.fileReadCorruptFile) }
         let request: [String: Any] = ["mode": draft.kind.rawValue, "page": draft.page, "x": CGFloat(draft.x), "y": CGFloat(draft.y)]
-        let response = try engine(bytes, request)
-        guard let object = try JSONSerialization.jsonObject(with: response) as? [String: Any],
-              object["rect"] != nil else { throw CocoaError(.fileReadCorruptFile) }
         tools.selectItem(withTitle: draft.kind.rawValue)
-        go(to: page)
-        query = request
-        info = object
-        pageRef = page
-        rect = draft.rect
-        presentBox()
+        go(to:page)
+        if draft.kind == .add {
+            beginText(on:page,point:CGPoint(x:draft.x,y:draft.y))
+            rect = draft.rect
+        } else {
+            let response = try engine(bytes, request)
+            guard let object = try JSONSerialization.jsonObject(with: response) as? [String: Any],
+                  object["rect"] != nil else { throw CocoaError(.fileReadCorruptFile) }
+            query = request
+            info = object
+            pageRef = page
+            rect = draft.rect
+            presentBox()
+        }
+        if let saved = draft.format, (0...3).contains(saved.alignment), (0.9...4).contains(saved.leading) { style = saved }
         size = draft.size
         fallback.state = draft.fallback ? .on : .off
         if let text = draft.text { editor?.string = text }
         dirty = true
+        owner?.space?.inspector.sync()
         layoutBox()
     }
 }

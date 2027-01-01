@@ -1,0 +1,176 @@
+import Cocoa
+import PDFKit
+
+/// The window tests only touch synthetic pages and never send a share item.
+enum GlassTests {
+    static func run(_ d:Document) throws {
+        let ui = d.space!, v = d.view, w = ui.window!
+        w.makeKeyAndOrderFront(nil)
+        func settle() {
+            ui.layoutSubtreeIfNeeded()
+            RunLoop.current.run(until: Date().addingTimeInterval(0.03))
+        }
+        func mouse(_ type:NSEvent.EventType,_ source:NSView,_ pt:CGPoint,_ flags:NSEvent.ModifierFlags = []) {
+            let p = source.convert(pt,to:nil)
+            w.sendEvent(NSEvent.mouseEvent(with:type,location:p,modifierFlags:flags,timestamp:ProcessInfo.processInfo.systemUptime,windowNumber:w.windowNumber,context:nil,eventNumber:0,clickCount:1,pressure:1)!)
+        }
+        func point(_ x:CGFloat,_ y:CGFloat) -> CGPoint {
+            let p = d.pdf.page(at:0)!
+            return v.convert(CGPoint(x:x,y:p.bounds(for:.cropBox).height-y),from:p)
+        }
+        func click(_ button:ToolButton) {
+            precondition(button.isEnabled && !button.isHiddenOrHasHiddenAncestor)
+            button.press()
+            settle()
+        }
+        let fresh = PDFDocument()
+        for i in 0..<8 {
+            let page = blank()
+            label("Sheet \(i+1)",on:page,at:CGPoint(x:80,y:720))
+            fresh.insert(page,at:i)
+        }
+        d.pdf = PDFDocument(data:fresh.dataRepresentation()!)!
+        d.refresh(0)
+        settle()
+        let start = v.scaleFactor
+        click(ui.zoomButtons[2])
+        precondition(v.scaleFactor>start)
+        click(ui.zoomButtons[0])
+        click(ui.zoomButtons[3])
+        precondition(abs(v.scaleFactor-start)<0.02)
+        ui.toggleSidebar();settle()
+        precondition(ui.sidebar.isHidden)
+        ui.toggleSidebar();settle()
+        ui.toggleInfo();settle()
+        precondition(!ui.inspector.panel.isHidden)
+        ui.toggleInfo();settle()
+        click(ui.modeSwitch.buttons[2])
+        let grid = ui.grid
+        precondition(!ui.gridScroll.isHidden && grid.columns==4)
+        func middle(_ i:Int)->CGPoint { CGPoint(x:grid.cell(i).midX,y:grid.cell(i).midY) }
+        for i in [1,2] {
+            mouse(.leftMouseDown,grid,middle(i),i==2 ? .command : [])
+            mouse(.leftMouseUp,grid,middle(i),i==2 ? .command : [])
+        }
+        precondition(grid.selection==[1,2])
+        let subset = ui.extracted()
+        precondition(subset.pageCount==2 && subset.page(at:0)!.annotations.first?.contents=="Sheet 2")
+        click(ui.organizeButtons[1])
+        precondition(d.pdf.page(at:1)?.rotation==90 && d.pdf.page(at:2)?.rotation==90)
+        mouse(.leftMouseDown,grid,middle(1))
+        let edge = CGPoint(x:grid.cell(3).maxX-12,y:grid.cell(3).midY)
+        mouse(.leftMouseDragged,grid,edge)
+        mouse(.leftMouseUp,grid,edge)
+        settle()
+        precondition(grid.selection==[2,3] && d.pdf.page(at:2)?.annotations.first?.contents=="Sheet 2")
+        click(ui.organizeButtons[3])
+        precondition(d.pdf.pageCount==6)
+        d.undoManager?.undo()
+        settle()
+        precondition(d.pdf.pageCount==8)
+        ui.insertItem(NSMenuItem(title:"Blank Page",action:nil,keyEquivalent:""))
+        settle()
+        precondition(d.pdf.pageCount==9 && grid.selection.count==1)
+        grid.selectAll(nil)
+        precondition(!ui.organizeButtons[3].isEnabled)
+        print("Grid selection, extraction, rotation, drag, delete, undo and insertion passed")
+        grid.choose(0)
+        click(ui.modeSwitch.buttons[0])
+        click(ui.modeSwitch.buttons[1])
+        click(ui.editButtons[2])
+        let page = d.pdf.page(at:0)!
+        let count = page.annotations.count
+        mouse(.leftMouseDown,v,point(120,320))
+        mouse(.leftMouseDragged,v,point(150,365))
+        mouse(.leftMouseUp,v,point(170,355))
+        precondition(page.annotations.count == count+1 && page.annotations.last?.type=="Ink")
+        click(ui.editButtons[0])
+        mouse(.leftMouseDown,v,point(100,190))
+        mouse(.leftMouseUp,v,point(100,190))
+        settle()
+        let inspector = ui.inspector
+        precondition(v.editor != nil && inspector.kind=="Text" && !inspector.panel.isHidden)
+        let e = v.editor!
+        e.insertText("In place",replacementRange:e.selectedRange())
+        inspector.family.selectItem(withTitle:"Helvetica Neue")
+        inspector.update(inspector.family)
+        inspector.face.selectItem(withTitle:"Bold")
+        inspector.update(inspector.face)
+        inspector.size.stringValue = "20"
+        inspector.update(inspector.size)
+        inspector.color.selectItem(withTitle:"Blue")
+        inspector.update(inspector.color)
+        inspector.align.selectedSegment = 1
+        inspector.update(inspector.align)
+        inspector.line.stringValue = "1.5"
+        inspector.update(inspector.line)
+        precondition(v.pendingEdit?.format?.face=="HelveticaNeue-Bold" && v.style.color == 0x1056ff && v.size==20 && v.style.alignment==1 && v.style.leading==1.5)
+        inspector.applyNow()
+        settle()
+        precondition(d.pdf.string?.contains("In place")==true && v.editor==nil)
+        ui.toggleFind()
+        d.search.stringValue = "In place"
+        ui.find()
+        settle()
+        precondition(v.currentSelection?.string == "In place")
+        ui.find(backwards:true)
+        precondition(v.currentSelection?.string == "In place")
+        ui.toggleFind()
+        settle()
+        ui.go(0)
+        click(ui.editButtons[3])
+        let target = d.pdf.findString("In place",withOptions:[]).first!
+        let rect = target.bounds(for:d.pdf.page(at:0)!)
+        let from = v.convert(CGPoint(x:rect.minX+1,y:rect.midY),from:d.pdf.page(at:0)!)
+        let to = v.convert(CGPoint(x:rect.maxX-1,y:rect.midY),from:d.pdf.page(at:0)!)
+        mouse(.leftMouseDown,v,from)
+        mouse(.leftMouseDragged,v,to)
+        mouse(.leftMouseUp,v,to)
+        let saved = PDFDocument(data:d.pdf.dataRepresentation()!)!
+        let kinds = saved.page(at:0)!.annotations.compactMap{$0.type}
+        precondition(kinds.contains("Highlight") && kinds.contains("Ink"))
+        click(ui.editButtons[0])
+        mouse(.leftMouseDown,v,point(92,490))
+        settle()
+        precondition(v.editor != nil)
+        v.editor?.insertText("Cancel me",replacementRange:NSRange(location:0,length:0))
+        inspector.cancelNow()
+        precondition(v.editor == nil && !(d.pdf.string ?? "").contains("Cancel me"))
+        let file = LocalFiles.library.appendingPathComponent("bitmap.png")
+        try LocalFiles.prepare(LocalFiles.library)
+        let pixel = NSBitmapImageRep(bitmapDataPlanes:nil,pixelsWide:18,pixelsHigh:9,bitsPerSample:8,samplesPerPixel:3,hasAlpha:false,isPlanar:false,colorSpaceName:.deviceRGB,bytesPerRow:0,bitsPerPixel:0)!
+        try pixel.representation(using:.png,properties:[:])!.write(to:file)
+        click(ui.editButtons[1])
+        try d.setImage(on:d.pdf.page(at:0)!,x:50,y:460,mode:"Add Image",url:file)
+        settle()
+        func selectImage() {
+            mouse(.leftMouseDown,v,point(60,475))
+            mouse(.leftMouseUp,v,point(60,475))
+            settle()
+            precondition(inspector.kind=="Image" && v.pageRef != nil)
+        }
+        selectImage()
+        inspector.size.stringValue = "114"
+        inspector.update(inspector.size)
+        inspector.applyNow()
+        settle()
+        selectImage()
+        precondition(abs(v.rect.width-114)<0.01)
+        try d.setImage(on:d.pdf.page(at:0)!,x:60,y:475,mode:"Edit Image",url:file)
+        settle()
+        selectImage()
+        inspector.deleteImage()
+        settle()
+        let meta = try engine(d.pdf.dataRepresentation()!,["page":0,"x":60,"y":475,"mode":"Edit Image","allowEmpty":true])
+        let obj = try JSONSerialization.jsonObject(with:meta) as! [String:Any]
+        precondition(obj["empty"] as? Bool == true)
+        let share = try ui.shareURL(d)
+        precondition(PDFDocument(url:share)?.pageCount==d.pdf.pageCount)
+        ui.clearShare()
+        precondition(!FileManager.default.fileExists(atPath:share.path))
+        print("Image insert, width inspector, replacement, deletion and private share staging passed")
+        click(ui.modeSwitch.buttons[0])
+        d.undoManager?.removeAllActions()
+        print("Inline creation, inspector, search, ink, highlight, cancellation and saved annotations passed")
+    }
+}

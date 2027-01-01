@@ -7,7 +7,7 @@ mkdir -p "$res" "$app/Contents/MacOS"
 cp Info.plist "$app/Contents/"
 cp edit.py Folio.icns LICENSE "$res/"
 /usr/bin/python3 -m pip install --disable-pip-version-check --no-compile --only-binary=:all: --target "$res" --upgrade -r requirements.txt
-swiftc -module-cache-path build/modules main.swift Diagnostics.swift Recovery.swift SupportTests.swift -o "$app/Contents/MacOS/Folio"
+swiftc -module-cache-path build/modules main.swift Diagnostics.swift Recovery.swift SupportTests.swift Glass.swift Inspector.swift Pages.swift Markup.swift GlassTests.swift -o "$app/Contents/MacOS/Folio"
 codesign --force --sign - "$app"
 codesign --verify "$app"
 if [ "${1:-}" = "--test" ]; then

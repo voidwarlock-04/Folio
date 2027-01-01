@@ -18,9 +18,14 @@ mkdir -p "$res" "$app/Contents/MacOS"
 cp Info.plist "$app/Contents/"
 plutil -insert LSMinimumSystemVersion -string 15.0 "$app/Contents/Info.plist"
 cp Folio.icns LICENSE RELEASE.md "$res/"
-python -m PyInstaller -y --onedir --name engine --collect-all pymupdf --distpath "$res" --specpath build --workpath build/freeze edit.py
+python -m PyInstaller -y --onedir --name engine --collect-all pymupdf --collect-submodules fontTools.ttLib.tables --distpath "$res" --specpath build --workpath build/freeze edit.py
 python - <<'PY' > "$res/ThirdParty.txt"
 import sys,sysconfig,pathlib
+from importlib.metadata import distribution
+fonttools=distribution("fonttools")
+print("FontTools",fonttools.version,"https://github.com/fonttools/fonttools")
+for path in fonttools.files:
+    if ".dist-info/licenses/" in str(path): print(path.read_text())
 print("CPython",sys.version,"https://www.python.org/downloads/source/")
 print((pathlib.Path(sysconfig.get_path("stdlib"))/"LICENSE.txt").read_text())
 print("PyMuPDF 1.25.5 and MuPDF by Artifex Software, AGPL v3. See LICENSE.")
@@ -30,11 +35,11 @@ print("MuPDF source https://github.com/ArtifexSoftware/mupdf/tree/"+pymupdf.Vers
 print("PyInstaller 6.14.2 bootloader and license exception https://github.com/pyinstaller/pyinstaller/tree/v6.14.2")
 PY
 # Compile from a neutral temporary path so DWARF never names a developer's home.
-cp main.swift Diagnostics.swift Recovery.swift SupportTests.swift "$scratch/"
+cp main.swift Diagnostics.swift Recovery.swift SupportTests.swift Glass.swift Inspector.swift Pages.swift Markup.swift GlassTests.swift "$scratch/"
 (
     cd "$scratch"
     export TMPDIR="$scratch/"
-    swiftc -g -O -module-cache-path modules main.swift Diagnostics.swift Recovery.swift SupportTests.swift -o Folio
+    swiftc -g -O -module-cache-path modules main.swift Diagnostics.swift Recovery.swift SupportTests.swift Glass.swift Inspector.swift Pages.swift Markup.swift GlassTests.swift -o Folio
     mv Folio.dSYM Folio.app.dSYM
 )
 symbols="$scratch/Folio.app.dSYM"

@@ -48,11 +48,12 @@ func insert(_ source:PDFDocument, into doc:PDFDocument, at index:Int) {
 
     override func close() {
         clearRecovery()
+        space?.clearShare()
         super.close()
     }
 
     let view = Canvas()
-    let thumbs = PDFThumbnailView()
+    weak var space: Workspace?
     let search = NSSearchField()
     override init() {
         super.init()
@@ -89,48 +90,42 @@ func insert(_ source:PDFDocument, into doc:PDFDocument, at index:Int) {
     override func makeWindowControllers() {
         let w = NSWindow(contentRect:NSRect(x:0,y:0,width:1170,height:780),styleMask:[.titled,.closable,.resizable,.miniaturizable],backing:.buffered,defer:false)
         w.center()
+        w.isReleasedWhenClosed = false
         w.contentMinSize = NSSize(width:360,height:220)
         addWindowController(NSWindowController(window:w))
         view.document = pdf
-        view.autoScales = true
         view.displayMode = .singlePageContinuous
-        thumbs.pdfView = view
-        thumbs.thumbnailSize = NSSize(width:104,height:138)
         let root = Workspace(frame:w.contentView!.bounds)
         w.contentView = root
         view.owner = self
-        view.tools.addItems(withTitles:["Select","Edit Text","Edit Image","Add Image"])
+        view.tools.addItems(withTitles:["Select","Edit Text","Edit Image","Add Image","Pen","Highlight","Add Text"])
         view.setup()
-        root.addSubview(view.tools)
-        for name in ["Open","Save As","−","+","Fit","Highlight","Add Text","Rotate","Earlier","Later","Blank","Insert PDF","Delete"] {
-            let b = NSButton(title:name,target:self,action:#selector(runAction))
-            b.controlSize = .small
-            root.commands.append(b)
-            root.addSubview(b)
-        }
-        search.placeholderString = "Find ↵"
         search.target = self
         search.action = #selector(findNext)
         search.sendsWholeSearchString = true
-        for v in [root.more,search,thumbs,view] as [NSView] {root.addSubview(v)}
-        root.owner = self
-        root.needsLayout = true
-        root.layoutSubtreeIfNeeded()
+        root.install(in:w,document:self)
         w.makeFirstResponder(view)
     }
-    @objc func findNext() {
-        let s = search.stringValue
-        guard !s.isEmpty else {view.clearSelection();return}
-        guard let hit = pdf.findString(s,fromSelection:view.currentSelection,withOptions:.caseInsensitive) ?? pdf.findString(s,fromSelection:nil,withOptions:.caseInsensitive) else {NSSound.beep();return}
-        view.setCurrentSelection(hit,animate:true)
-        view.go(to:hit)
-    }
+    @objc func findNext() { space?.find() }
+    @objc func findInFolio(_ sender:Any?) { if space?.finding == true {search.selectText(nil)} else {space?.toggleFind()} }
+    @objc func nextInFolio(_ sender:Any?) {space?.find()}
+    @objc func readMode(_ sender:Any?) {space?.switchMode(.read)}
+    @objc func editMode(_ sender:Any?) {space?.switchMode(.edit)}
+    @objc func organizeMode(_ sender:Any?) {space?.switchMode(.organize)}
+    @objc func togglePanel(_ sender:Any?) {space?.toggleSidebar()}
+    @objc func showInspector(_ sender:Any?) {space?.toggleInfo()}
+    @objc func sharePDF(_ sender:Any?) {space?.share()}
+    @objc func addType(_ sender:Any?) {space?.useTool("Add Text")}
+    @objc func addPhoto(_ sender:Any?) {space?.useTool("Add Image")}
+    @objc func plus(_ sender:Any?) {space?.magnify(1.2)}
+    @objc func minus(_ sender:Any?) {space?.magnify(1/1.2)}
+    @objc func fit(_ sender:Any?) {space?.fitPage()}
     func snapshot() -> Bool {
-        guard let data = pdf.dataRepresentation(),let page = view.currentPage else {
+        guard let data = pdf.dataRepresentation() else {
             Diagnostics.shared.record(.serializationFailed)
             return false
         }
-        let i = pdf.index(for:page)
+        let i = space?.mode == .organize ? (space?.grid.selection.min() ?? 0) : (space?.current ?? 0)
         undoManager?.registerUndo(withTarget:self) { target in
             guard target.snapshot(),let restored = PDFDocument(data:data) else {Diagnostics.shared.record(.undoFailed);return}
             target.pdf = restored
@@ -142,73 +137,24 @@ func insert(_ source:PDFDocument, into doc:PDFDocument, at index:Int) {
         view.resetEdit()
         appliedChanges = true
         checkpoint(pdfChanged: true)
-        view.document = nil
-        view.document = pdf
-        view.go(to:pdf.page(at:min(i,pdf.pageCount-1))!)
+        let target = min(i,pdf.pageCount-1)
+        if space?.mode != .organize {
+            view.document = nil
+            view.document = pdf
+            view.go(to:pdf.page(at:target)!)
+        }
+        space?.reload(target)
     }
-    @objc func runAction(_ button:NSButton) {
-        if view.dirty {view.commit(); if view.dirty {return}}
-        let name = button.title
-        switch name {
-        case "Open": NSDocumentController.shared.openDocument(nil);return
-        case "Save As": saveAs(nil);return
-        case "+": view.zoomIn(nil);return
-        case "−": view.zoomOut(nil);return
-        case "Fit": view.autoScales = true;return
-        default:break
-        }
-        guard let p = view.currentPage else {return}
-        var i = pdf.index(for:p)
-        switch name {
-        case "Highlight":
-            guard let lines = view.currentSelection?.selectionsByLine(),!lines.isEmpty,snapshot() else {NSSound.beep();return}
-            for line in lines {
-                for page in line.pages {
-                    let a = PDFAnnotation(bounds:line.bounds(for:page),forType:.highlight,withProperties:nil)
-                    a.color = .yellow
-                    page.addAnnotation(a)
-                }
-            }
-        case "Add Text":
-            let alert = NSAlert()
-            alert.messageText = "Add text at selection or page center"
-            let field = NSTextField(frame:NSRect(x:0,y:0,width:300,height:24))
-            alert.accessoryView = field
-            alert.addButton(withTitle:"Add")
-            alert.addButton(withTitle:"Cancel")
-            alert.window.initialFirstResponder = field
-            guard alert.runModal() == .alertFirstButtonReturn,!field.stringValue.isEmpty,snapshot() else {return}
-            let box = p.bounds(for:.cropBox)
-            var point = CGPoint(x:box.midX-135,y:box.midY)
-            if let s = view.currentSelection,s.pages.contains(p) {
-                let r = s.bounds(for:p)
-                point = CGPoint(x:r.minX,y:r.minY)
-            }
-            label(field.stringValue,on:p,at:point)
-        case "Insert PDF":
-            let panel = NSOpenPanel()
-            panel.allowedContentTypes = [.pdf]
-            guard panel.runModal() == .OK,let url = panel.url else {return}
-            guard let source = PDFDocument(url:url),!source.isEncrypted,source.pageCount>0,snapshot() else {Diagnostics.shared.record(.insertFailed);NSSound.beep();return}
-            i += 1
-            insert(source,into:pdf,at:i)
-        case "Blank":
-            guard snapshot() else {return}
-            i += 1
-            pdf.insert(blank(),at:i)
-        case "Delete":
-            guard pdf.pageCount>1,snapshot() else {NSSound.beep();return}
-            pdf.removePage(at:i)
-        case "Rotate":
-            guard snapshot() else {return}
-            p.rotation = (p.rotation+90)%360
-        default:
-            let j = i + (name == "Earlier" ? -1 : 1)
-            guard j>=0,j<pdf.pageCount,snapshot() else {NSSound.beep();return}
-            pdf.removePage(at:i); pdf.insert(p,at:j)
-            i = j
-        }
+    func addBlank() {
+        guard let page = view.currentPage,snapshot() else {return}
+        let i = pdf.index(for:page)+1
+        pdf.insert(blank(),at:i)
         refresh(i)
+    }
+    func rotateCurrent() {
+        guard let p = view.currentPage,snapshot() else {return}
+        p.rotation = (p.rotation+90)%360
+        refresh(pdf.index(for:p))
     }
 }
 class Delegate:NSObject,NSApplicationDelegate {
@@ -239,7 +185,7 @@ let delegate = Delegate()
 app.delegate = delegate
 app.setActivationPolicy(.regular)
 let menu = NSMenu()
-for (title,commands) in [("Folio",["Quit Folio|terminate:|q"]),("File",["New|newDocument:|n","Open…|openDocument:|o","Close|performClose:|w","Save|saveDocument:|s","Save As…|saveDocumentAs:|S"]),("Edit",["Undo|undo:|z","Redo|redo:|Z","Cut|cut:|x","Copy|copy:|c","Paste|paste:|v","Select All|selectAll:|a"])] {
+for (title,commands) in [("Folio",["Quit Folio|terminate:|q"]),("File",["New|newDocument:|n","Open…|openDocument:|o","Close|performClose:|w","Save|saveDocument:|s","Save As…|saveDocumentAs:|S","Share…|sharePDF:|"]),("Edit",["Undo|undo:|z","Redo|redo:|Z","Cut|cut:|x","Copy|copy:|c","Paste|paste:|v","Select All|selectAll:|a","Find…|findInFolio:|f","Find Next|nextInFolio:|g","Add Text|addType:|","Add Image|addPhoto:|"]),("View",["Read|readMode:|1","Edit|editMode:|2","Organize|organizeMode:|3","Toggle Sidebar|togglePanel:|0","Toggle Inspector|showInspector:|i","Zoom In|plus:|=","Zoom Out|minus:|-","Fit Page|fit:|9"])] {
     let sub = NSMenu(title:title)
     menu.addItem(withTitle:title,action:nil,keyEquivalent:"").submenu = sub
     for command in commands {
@@ -265,18 +211,17 @@ if CommandLine.arguments.contains("--window-test") {
     let doc = try! NSDocumentController.shared.makeUntitledDocument(ofType:"com.adobe.pdf") as! Document
     doc.makeWindowControllers()
     doc.windowControllers.first!.window!.contentView!.layoutSubtreeIfNeeded()
-    doc.runAction(NSButton(title:"Blank",target:nil,action:nil))
+    doc.addBlank()
     precondition(doc.pdf.pageCount == 2)
     let testWindow = doc.windowControllers.first!.window!
     let root = testWindow.contentView as! Workspace
     for width:CGFloat in [360,520,699,700,860,1170] {
         testWindow.setContentSize(NSSize(width:width,height:width==360 ? 220 : 780))
         root.layoutSubtreeIfNeeded()
-        print("Requested",width,"actual",root.bounds.width,"overflow",root.hiddenCount)
-        precondition(root.bounds.width==width && doc.thumbs.isHidden == (width<700))
-        precondition(doc.search.frame.width>=90 && doc.view.frame.width==width-(width<700 ? 0 : 146))
-        precondition(root.commands.filter{$0.isHidden}.count==root.more.numberOfItems-1)
+        precondition(root.bounds.width==width && root.sidebar.isHidden == (width<700))
+        precondition(doc.view.frame.width >= 320 && doc.view.frame.maxX<=width)
     }
+    try GlassTests.run(doc)
     print("Window and page insertion passed")
     if let file = CommandLine.arguments.last,file.hasSuffix(".pdf") {
         let v = doc.view
@@ -285,8 +230,9 @@ if CommandLine.arguments.contains("--window-test") {
         doc.pdf = PDFDocument(url:URL(fileURLWithPath:file))!
         doc.refresh(0)
         w.contentView!.layoutSubtreeIfNeeded()
+        root.switchMode(.edit)
         func click(_ name:String,_ x:CGFloat,_ y:CGFloat) {
-            v.tools.selectItem(withTitle:name)
+            root.useTool(name)
             let page = doc.pdf.page(at:0)!
             let pt = v.convert(v.convert(CGPoint(x:x,y:page.bounds(for:.cropBox).height-y),from:page),to:nil)
             let event = NSEvent.mouseEvent(with:.leftMouseDown,location:pt,modifierFlags:[],timestamp:0,windowNumber:w.windowNumber,context:nil,eventNumber:0,clickCount:1,pressure:1)!
@@ -367,6 +313,11 @@ class Canvas:PDFView,NSTextViewDelegate {
     let fallback = NSButton(checkboxWithTitle:"Allow Helvetica",target:nil,action:nil)
     var size:CGFloat = 12, initialSize:CGFloat = 12
     var drag:Int?
+    var style = TextStyle()
+    var stroke:Stroke?
+    var penWidth:CGFloat = 2
+    var penColor = 0x1056ff
+    var markerColor = 0xffdb29
     var dirty = false
     var points:[CGPoint] = []
     let status = NSTextField(labelWithString:"")
@@ -405,6 +356,8 @@ class Canvas:PDFView,NSTextViewDelegate {
         dirty = false
         query = [:]
         info = [:]
+        style = TextStyle()
+        owner?.space?.editorEnded()
     }
     override func hitTest(_ point:NSPoint) -> NSView? {
         let hit = super.hitTest(point)
@@ -438,13 +391,22 @@ class Canvas:PDFView,NSTextViewDelegate {
             if dirty {commit();return}
             cancelEdit()
         }
-        guard let page = page(for:pos,nearest:false),let data = document?.dataRepresentation() else {return}
+        guard let page = page(for:pos,nearest:false) else {return}
+        if mode == "Pen" || mode == "Highlight" {beginMarkup(at:pos,page:page);return}
         let pt = location(pos,page)
+        if mode == "Add Text" {beginText(on:page,point:pt);return}
+        guard let data = document?.dataRepresentation() else {return}
         if mode == "Add Image" {owner?.edit(page,pt.x,pt.y,mode);return}
         do {
-            query = ["mode":mode,"x":pt.x,"y":pt.y,"page":document!.index(for:page)]
+            query = ["allowEmpty":true,"mode":mode,"x":pt.x,"y":pt.y,"page":document!.index(for:page)]
             let response = try engine(data,query)
-            guard let obj = try JSONSerialization.jsonObject(with:response) as? [String:Any],let a = obj["rect"] as? [Double] else {return}
+            guard let obj = try JSONSerialization.jsonObject(with:response) as? [String:Any] else {return}
+            if obj["empty"] as? Bool == true {
+                if mode == "Edit Text" {beginText(on:page,point:pt)}
+                else {owner?.edit(page,pt.x,pt.y,"Add Image")}
+                return
+            }
+            guard let a = obj["rect"] as? [Double],a.count==4 else {return}
             info = obj
             rect = CGRect(x:a[0],y:a[1],width:a[2]-a[0],height:a[3]-a[1])
             pageRef = page
@@ -470,9 +432,10 @@ class Canvas:PDFView,NSTextViewDelegate {
         bar.layer?.cornerRadius = 7
         bar.edgeInsets = NSEdgeInsets(top:5,left:10,bottom:5,right:10)
         bar.addArrangedSubview(status)
+        style = TextStyle(color:info["color"] as? Int ?? 0,leading:info["leading"] as? Double ?? 1.22)
         fallback.state = .off
         if let value = info["text"] as? String {
-            size = info["size"] as! Double
+            size = info["size"] as? Double ?? 14
             let e = InlineText(frame:rect)
             editor = e
             e.canvas = self
@@ -497,7 +460,7 @@ class Canvas:PDFView,NSTextViewDelegate {
             e.string = value.replacingOccurrences(of:"\u{a0}",with:" ")
             e.delegate = self
             outline.addSubview(e)
-            bar.addArrangedSubview(fallback)
+
             let n = info["font"] as! String
             if let font = NSFont(name:n,size:size),font.fontName == n,
                let url = CTFontCopyAttribute(font,kCTFontURLAttribute) as? URL,["otf","ttf"].contains(url.pathExtension.lowercased()) {query["local"] = url.path}
@@ -507,13 +470,13 @@ class Canvas:PDFView,NSTextViewDelegate {
         bar.addArrangedSubview(NSButton(title:"Cancel",target:self,action:#selector(cancelEdit)))
         bar.addArrangedSubview(NSButton(title:"Apply",target:self,action:#selector(commit)))
         addSubview(bar)
+        owner?.space?.editingBegan()
         layoutBox()
         if let e = editor {window?.makeFirstResponder(e)}
     }
     @objc func replaceImage() {
         guard let page = pageRef else {return}
-        let x = query["x"] as! CGFloat,y = query["y"] as! CGFloat
-        cancelEdit()
+        guard let x = query["x"] as? CGFloat, let y = query["y"] as? CGFloat else {return}
         owner?.edit(page,x,y,"Edit Image")
     }
     func textDidChange(_ notification:Notification) {
@@ -528,15 +491,24 @@ class Canvas:PDFView,NSTextViewDelegate {
             host.convert(convert(CGPoint(x:crop.minX+x,y:crop.maxY-y),from:page),from:self)
         }
         if let e = editor {
-            let fontName = info["font"] as! String
-            let font = preview.map { CTFontCreateWithGraphicsFont($0,size*scaleFactor,nil,nil) as NSFont } ?? NSFont(name:fontName,size:size*scaleFactor)
-            e.font = font ?? NSFont.systemFont(ofSize:size*scaleFactor)
+            let fontName = info["font"] as? String ?? "Helvetica"
+            let font = style.face.flatMap{NSFont(name:$0,size:size*scaleFactor)} ?? preview.map { CTFontCreateWithGraphicsFont($0,size*scaleFactor,nil,nil) as NSFont } ?? NSFont(name:fontName,size:size*scaleFactor)
+            let displayFont = font ?? NSFont.systemFont(ofSize:size*scaleFactor)
+            let paragraph = NSMutableParagraphStyle()
+            paragraph.alignment = [NSTextAlignment.left,.center,.right,.justified][style.alignment]
+            paragraph.minimumLineHeight = size*scaleFactor*style.leading
+            paragraph.maximumLineHeight = paragraph.minimumLineHeight
+            let ink = TextStyle.ink(style.color)
+            let attrs:[NSAttributedString.Key:Any] = [.font:displayFont,.foregroundColor:ink,.paragraphStyle:paragraph]
+            e.typingAttributes = attrs
+            e.textStorage?.addAttributes(attrs,range:NSRange(location:0,length:e.string.utf16.count))
+            e.backgroundColor = ink.brightnessComponent > 0.85 && ink.saturationComponent < 0.24 ? .darkGray : .white
             e.setFrameSize(NSSize(width:rect.width*scaleFactor+1,height:rect.height*scaleFactor))
             if let lm = e.layoutManager,let tc = e.textContainer {
                 lm.ensureLayout(for:tc)
                 rect.size.height = max(size*1.25,(lm.usedRect(for:tc).height+3)/scaleFactor)
             }
-            status.stringValue = String(format:"%@%@  %.1f pt",fontName,font == nil ? " (approx. preview)" : "",size)
+            status.stringValue = String(format:"%@%@  %.1f pt",style.face ?? fontName,font == nil ? " (approx. preview)" : "",size)
         } else {status.stringValue = String(format:"%.0f × %.0f pt",rect.width,rect.height)}
         let l = rect.minX,r = rect.maxX,t = rect.minY,b = rect.maxY
         points = [local(l,t),local(r,t),local(l,b),local(r,b),local(l,rect.midY),local(r,rect.midY)]
@@ -544,7 +516,8 @@ class Canvas:PDFView,NSTextViewDelegate {
         outline.frame = CGRect(x:min(a.x,z.x)-6,y:min(a.y,z.y)-6,width:abs(a.x-z.x)+12,height:abs(a.y-z.y)+12)
         outline.handles = points.map{outline.convert($0,from:host)}
         outline.needsDisplay = true
-        editor?.frame = outline.bounds.insetBy(dx:6,dy:6)
+        editor?.frame = outline.bounds.insetBy(dx:7,dy:7)
+        bar.isHidden = owner?.space?.infoOn == true
         status.isHidden = bounds.width < 600
         for control in bar.arrangedSubviews.compactMap({$0 as? NSButton}) {
             control.controlSize = bounds.width < 460 ? .small : .regular
@@ -554,8 +527,10 @@ class Canvas:PDFView,NSTextViewDelegate {
         bar.autoresizingMask = [.minXMargin,.maxXMargin,isFlipped ? .minYMargin : .maxYMargin]
     }
     override func mouseDragged(with event:NSEvent) {
+        if stroke != nil {extendMarkup(to:convert(event.locationInWindow,from:nil));return}
         guard let h = drag,let page = pageRef else {if mode=="Select" {super.mouseDragged(with:event)};return}
         resize(h,location(convert(event.locationInWindow,from:nil),page))
+        owner?.space?.inspector.updateSize()
     }
     func resize(_ h:Int,_ p:CGPoint) {
         let left = h%2==0
@@ -577,6 +552,7 @@ class Canvas:PDFView,NSTextViewDelegate {
         layoutBox()
     }
     override func mouseUp(with event:NSEvent) {
+        if stroke != nil {extendMarkup(to:convert(event.locationInWindow,from:nil));endMarkup();return}
         if mode=="Select" {super.mouseUp(with:event)}
         if drag != nil && dirty {owner?.checkpoint()}
         drag = nil
@@ -596,6 +572,7 @@ class Canvas:PDFView,NSTextViewDelegate {
             q["path"] = ""
         }
         do {
+            if editor != nil {try style.apply(to:&q)}
             let data = try engine(bytes,q)
             guard let output = PDFDocument(data:data),output.pageCount==doc.pdf.pageCount,doc.snapshot() else {throw Problem(message:"Could not save this change.")}
             let i = doc.pdf.index(for:page)
@@ -604,6 +581,7 @@ class Canvas:PDFView,NSTextViewDelegate {
             doc.refresh(i)
         } catch {
             Diagnostics.shared.failure(.inlineEditFailed, error)
+            if LocalFiles.testing {preconditionFailure("Folio could not apply a synthetic edit: "+error.localizedDescription)}
             NSAlert(error:error).runModal()
             if let e = editor {window?.makeFirstResponder(e)}
         }
@@ -662,103 +640,26 @@ func engine(_ bytes:Data,_ query:[String:Any]) throws -> Data {
     return result
 }
 extension Document {
-    func edit(_ page:PDFPage,_ x:CGFloat,_ y:CGFloat,_ mode:String) {
+    func edit(_ page: PDFPage, _ x: CGFloat, _ y: CGFloat, _ mode: String) {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.png, .jpeg]
+        panel.prompt = mode == "Add Image" ? "Insert Image" : "Replace Image"
+        guard panel.runModal() == .OK, let url = panel.url else {return}
         do {
-            guard let bytes = pdf.dataRepresentation() else {return}
-            let index = pdf.index(for:page)
-            var q:[String:Any] = ["mode":mode,"x":x,"y":y,"page":index]
-            var info:[String:Any] = [:]
-            if mode != "Add Image" {
-                info = try JSONSerialization.jsonObject(with:engine(bytes,q)) as! [String:Any]
-            }
-            let a = NSAlert()
-            a.messageText = mode
-
-            let size = NSTextField(string:String(format:"%.2f",info["size"] as? Double ?? info["width"] as? Double ?? 180))
-
-            let stack = NSStackView()
-            stack.orientation = .vertical
-            stack.alignment = .leading
-            a.informativeText = "Choose a PNG or JPEG. The image keeps its proportions."
-            stack.addArrangedSubview(NSStackView(views:[NSTextField(labelWithString:"Width (pt)"),size]))
-            size.widthAnchor.constraint(equalToConstant:100).isActive = true
-            stack.setFrameSize(stack.fittingSize)
-            a.accessoryView = stack
-            a.addButton(withTitle:"Choose Image…")
-            a.addButton(withTitle:"Cancel")
-            if mode == "Edit Image" {a.addButton(withTitle:"Delete Image")}
-            a.window.initialFirstResponder = size
-            let choice = a.runModal()
-            guard choice == .alertFirstButtonReturn || choice == .alertThirdButtonReturn else {return}
-            do {
-                q["path"] = ""
-                if choice == .alertFirstButtonReturn {
-                    let panel = NSOpenPanel()
-                    panel.allowedContentTypes = [.png,.jpeg]
-                    guard panel.runModal() == .OK,let url = panel.url else {return}
-                    q["path"] = url.path
-                    q["width"] = size.doubleValue
-                }
-            }
-            let result = try engine(bytes,q)
-            guard let doc = PDFDocument(data:result),doc.pageCount == pdf.pageCount,snapshot() else {throw Problem(message:"Could not apply edit.")}
-            pdf = doc
-            refresh(index)
+            try setImage(on:page,x:x,y:y,mode:mode,url:url)
         } catch {
             Diagnostics.shared.failure(.imageFailed, error)
             NSAlert(error:error).runModal()
         }
     }
-}
-
-class Workspace:NSView {
-    weak var owner:Document?
-    var commands:[NSButton] = []
-    let more = NSPopUpButton(frame:.zero,pullsDown:true)
-    var hiddenCount = -1
-    override func layout() {
-        super.layout()
-        guard let d = owner else {return}
-        let width = bounds.width, height = bounds.height
-        let side:CGFloat = width >= 700 ? 146 : 0
-        d.thumbs.isHidden = side == 0
-        if side > 0 {d.thumbs.frame = CGRect(x:0,y:0,width:side,height:height-46)}
-        let previous = d.view.frame.size
-        d.view.frame = CGRect(x:side,y:0,width:width-side,height:height-46)
-        if previous != d.view.frame.size {d.view.layoutBox()}
-        var x:CGFloat = 10
-        func place(_ v:NSView,_ w:CGFloat,_ h:CGFloat) {
-            v.frame = CGRect(x:x,y:height-23-h/2,width:w,height:h)
-            x += w+4
-        }
-        let tool = d.view.tools
-        place(tool,max(110,tool.intrinsicContentSize.width),28)
-        let widths = commands.map {ceil($0.intrinsicContentSize.width)+2}
-        let limit = width-10-100
-        let fits = x+widths.reduce(0){$0+$1+4} <= limit
-        var count = 0
-        for (b,w) in zip(commands,widths) {
-            b.isHidden = !fits && (count>0 || x+w+4+82>limit)
-            if b.isHidden {count += 1} else {place(b,w,26)}
-        }
-        if hiddenCount != count {
-            more.removeAllItems()
-            more.addItem(withTitle:"More")
-            for button in commands.suffix(count) {
-                let item = NSMenuItem(title:button.title,action:#selector(choose(_:)),keyEquivalent:"")
-                item.target = self
-                item.representedObject = button
-                more.menu?.addItem(item)
-            }
-            hiddenCount = count
-        }
-        more.isHidden = count == 0
-        if count>0 {place(more,78,28)}
-        let sw = min(280,width-x-10)
-        x = width-10-sw
-        place(d.search,sw,24)
-    }
-    @objc func choose(_ item:NSMenuItem) {
-        if let button = item.representedObject as? NSButton {owner?.runAction(button)}
+    func setImage(on page:PDFPage,x:CGFloat,y:CGFloat,mode:String,url:URL) throws {
+        guard let bytes = pdf.dataRepresentation() else {throw CocoaError(.fileWriteUnknown)}
+        let index = pdf.index(for:page)
+        let width = mode == "Add Image" ? min(page.bounds(for:.cropBox).width,180) : view.rect.width
+        let query:[String:Any] = ["mode":mode,"x":x,"y":y,"page":index,"width":width,"path":url.path]
+        let result = try engine(bytes,query)
+        guard let doc = PDFDocument(data:result),doc.pageCount == pdf.pageCount,snapshot() else {throw Problem(message:"Could not apply image edit.")}
+        pdf = doc
+        refresh(index)
     }
 }

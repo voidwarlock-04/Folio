@@ -82,8 +82,8 @@ enum SupportTests {
         let doc = Document()
         doc.makeWindowControllers()
         label(secret, on: doc.pdf.page(at: 0)!, at: CGPoint(x: 45, y: 160))
-        doc.runAction(NSButton(title: "Rotate", target: nil, action: nil))
-        doc.runAction(NSButton(title: "Blank", target: nil, action: nil))
+        doc.rotateCurrent()
+        doc.addBlank()
         precondition(doc.recovery != nil)
         let log = Diagnostics.shared
         let error = NSError(domain: NSCocoaErrorDomain, code: 513,
