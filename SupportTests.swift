@@ -52,6 +52,28 @@ enum SupportTests {
                 let deadline = Date().addingTimeInterval(8)
                 while !finished && Date() < deadline { RunLoop.current.run(until: Date().addingTimeInterval(0.05)) }
                 precondition(finished && doc.recovery == nil && PDFDocument(url: url)?.pageCount == 2)
+                let ui = doc.space!
+                let taken = LocalFiles.library.appendingPathComponent("taken.pdf")
+                try Data("Keep this".utf8).write(to:taken)
+                let renamed = LocalFiles.library.appendingPathComponent("Revised.pdf")
+                doc.updateChangeCount(.changeDone)
+                ui.titleLabel.performClick(nil)
+                let panel = ui.renamer
+                precondition(panel.name.stringValue == secret)
+                panel.name.stringValue = "../bad"
+                panel.apply()
+                precondition(doc.fileURL == url)
+                panel.name.stringValue = "taken.pdf"
+                panel.apply()
+                precondition(doc.fileURL == url && (try? String(contentsOf:taken,encoding:.utf8)) == "Keep this")
+                panel.name.stringValue = "Revised.pdf"
+                panel.apply()
+                let timeout = Date().addingTimeInterval(8)
+                while doc.fileURL != renamed && Date() < timeout {RunLoop.current.run(until:Date().addingTimeInterval(0.05))}
+                precondition(doc.fileURL == renamed && !fm.fileExists(atPath:url.path))
+                precondition(ui.titleLabel.title == doc.displayName && doc.isDocumentEdited)
+                precondition(PDFDocument(url:renamed)?.pageCount == 2)
+                print("Title rename, duplicate and invalid name protection, and unsaved state passed")
             }
             doc.close()
             precondition(!fm.fileExists(atPath: journal.folder.path))

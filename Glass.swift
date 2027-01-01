@@ -153,7 +153,8 @@ final class ModeSwitch: NSView {
 final class Workspace: TopView, NSToolbarDelegate, NSSharingServicePickerDelegate, NSSharingServiceDelegate {
     weak var owner: Document?
     let modeSwitch = ModeSwitch()
-    let titleLabel = caption("",15,bold:true)
+    let titleLabel = NSButton()
+    lazy var renamer = RenamePanel(workspace:self)
     let sidebar = Glass(19,panel:true)
     let inspector = Inspector()
     let palette = Glass(22)
@@ -270,8 +271,8 @@ final class Workspace: TopView, NSToolbarDelegate, NSSharingServicePickerDelegat
         let nc = NotificationCenter.default
         nc.addObserver(self,selector:#selector(pageChanged),name:.PDFViewPageChanged,object:d.view)
         nc.addObserver(self,selector:#selector(zoomChanged),name:.PDFViewScaleChanged,object:d.view)
-        nc.addObserver(self,selector:#selector(rename),name:NSWindow.didUpdateNotification,object:window)
-        rename()
+        nc.addObserver(self,selector:#selector(updateTitle),name:NSWindow.didUpdateNotification,object:window)
+        updateTitle()
         reload(0)
         needsLayout = true
         layoutSubtreeIfNeeded()
@@ -287,10 +288,15 @@ final class Workspace: TopView, NSToolbarDelegate, NSSharingServicePickerDelegat
         sidebar.body.needsDisplay = true
         inspector.panel.body.needsDisplay = true
     }
-    @objc func rename() {
+    @objc func updateTitle() {
         let title = owner?.displayName ?? "Untitled"
-        if titleLabel.stringValue != title { titleLabel.stringValue = title; titleLabel.toolTip = title }
+        guard titleLabel.title != title else {return}
+        titleLabel.title = title
+        titleLabel.toolTip = title + " — Click to rename"
+        titleLabel.setAccessibilityLabel("Rename " + title)
+        if inspector.kind == "Info" && infoOn {inspector.sync()}
     }
+    @objc func showRename() { renamer.show() }
     func toolbarAllowedItemIdentifiers(_ toolbar:NSToolbar) -> [NSToolbarItem.Identifier] {
         [.init("panel"),.init("title"),.flexibleSpace,.init("modes"),.flexibleSpace,.init("find"),.init("info"),.init("share")]
     }
@@ -304,12 +310,21 @@ final class Workspace: TopView, NSToolbarDelegate, NSSharingServicePickerDelegat
             logo.image = NSApp.applicationIconImage
             logo.widthAnchor.constraint(equalToConstant:28).isActive = true
             logo.heightAnchor.constraint(equalToConstant:28).isActive = true
+            titleLabel.isBordered = false
+            titleLabel.font = .systemFont(ofSize:15,weight:.semibold)
+            titleLabel.image = glyph("chevron.down",10)
+            titleLabel.imagePosition = .imageTrailing
+            titleLabel.imageHugsTitle = true
+            titleLabel.cell?.lineBreakMode = .byTruncatingMiddle
+            titleLabel.target = self
+            titleLabel.action = #selector(showRename)
             let label = NSStackView(views:[logo,titleLabel])
             label.spacing = 6
             titleLabel.widthAnchor.constraint(lessThanOrEqualToConstant:185).isActive = true
             titleLabel.setContentCompressionResistancePriority(.defaultLow,for:.horizontal)
             t.view = label
-            t.label = "Document"
+            t.label = "Rename…"
+            t.action = #selector(showRename)
             t.visibilityPriority = .low
             t.isBordered = false
             titleItem = t
@@ -388,6 +403,7 @@ final class Workspace: TopView, NSToolbarDelegate, NSSharingServicePickerDelegat
             b.chosen = ["Edit Text","Edit Image","Pen","Highlight"][i] == active
         }
         inspector.sync()
+        owner?.view.warmIndex()
         updateSelection()
         needsLayout = true
     }
@@ -457,8 +473,8 @@ final class Workspace: TopView, NSToolbarDelegate, NSSharingServicePickerDelegat
     }
     func go(_ i:Int) {
         guard let d = owner, i >= 0, i < d.pdf.pageCount, let page = d.pdf.page(at:i) else {return}
-        d.view.go(to:page)
         if fitting {fitPage(page)}
+        else if d.view.currentPage !== page {d.view.go(to:page)}
         list.selection = [i]
         list.reveal(i)
         if sidebarOverlay { sidebarOverlay = false; needsLayout = true }
@@ -466,6 +482,7 @@ final class Workspace: TopView, NSToolbarDelegate, NSSharingServicePickerDelegat
     @objc func pageChanged() {
         guard owner?.view.document != nil,mode != .organize else {return}
         let i = current
+        owner?.view.warmIndex()
         list.selection = [i]
         if !sidebar.isHidden {list.reveal(i)}
         if infoOn && owner?.view.pageRef == nil {inspector.sync()}
@@ -518,7 +535,7 @@ final class Workspace: TopView, NSToolbarDelegate, NSSharingServicePickerDelegat
         let factor = min((s.width-36)/max(1,swap ? b.height : b.width),(s.height-24)/max(1,swap ? b.width : b.height))
         lastFit = s
         d.view.scaleFactor = max(0.04,min(10,factor))
-        d.view.go(to:p)
+        if d.view.currentPage !== p {d.view.go(to:p)}
         centerPage(p)
         zoomChanged()
     }
@@ -529,7 +546,7 @@ final class Workspace: TopView, NSToolbarDelegate, NSSharingServicePickerDelegat
     }
     func zoomMenu() {
         let menu = NSMenu()
-        for n in [25,50,75,85,100,125,150,200,300,400] {
+        for n in [25,50,75,85,100,125,150,200,300,400,600,800,1000] {
             let m = menu.addItem(withTitle:"\(n)%",action:#selector(zoomPreset(_:)),keyEquivalent:"")
             m.target = self
             m.tag = n
@@ -653,5 +670,125 @@ final class Workspace: TopView, NSToolbarDelegate, NSSharingServicePickerDelegat
         }
         zoomDivider.frame = CGRect(x:149,y:9,width:1,height:22)
         d.view.layoutBox()
+    }
+}
+
+/// Keep edits in memory while AppKit coordinates a rename with other file presenters.
+final class RenamePanel: NSViewController {
+    weak var workspace: Workspace?
+    private weak var popover: NSPopover?
+    let name = NSTextField()
+    let notice = NSTextField(wrappingLabelWithString:"")
+    let submit = NSButton()
+    private var moving = false
+
+    init(workspace:Workspace) {
+        self.workspace = workspace
+        super.init(nibName:nil,bundle:nil)
+    }
+    required init?(coder:NSCoder) {fatalError()}
+
+    override func loadView() {
+        view = TopView(frame:NSRect(x:0,y:0,width:326,height:149))
+        let heading = caption("Document name",14,bold:true)
+        heading.frame = NSRect(x:18,y:13,width:280,height:20)
+        name.frame = NSRect(x:16,y:42,width:254,height:26)
+        name.bezelStyle = .roundedBezel
+        name.setAccessibilityLabel("Document name")
+        name.cell?.isScrollable = true
+        name.target = self
+        name.action = #selector(apply)
+        let suffix = caption(".pdf")
+        suffix.textColor = .secondaryLabelColor
+        suffix.frame = NSRect(x:275,y:45,width:40,height:20)
+        notice.font = .systemFont(ofSize:11)
+        notice.textColor = .secondaryLabelColor
+        notice.frame = NSRect(x:18,y:72,width:290,height:32)
+        let cancel = NSButton(title:"Cancel",target:self,action:#selector(dismissPanel))
+        cancel.keyEquivalent = "\u{1b}"
+        cancel.frame = NSRect(x:132,y:106,width:82,height:32)
+        submit.frame = NSRect(x:214,y:106,width:102,height:32)
+        submit.bezelStyle = .rounded
+        submit.keyEquivalent = "\r"
+        submit.target = self
+        submit.action = #selector(apply)
+        for control in [heading,name,suffix,notice,cancel,submit] as [NSView] {view.addSubview(control)}
+    }
+    func show() {
+        guard let ui = workspace, let d = ui.owner,!moving else {return}
+        if popover?.isShown == true {name.selectText(nil);return}
+        _ = view
+        let saved = d.fileURL != nil
+        name.stringValue = d.fileURL?.deletingPathExtension().lastPathComponent ?? d.displayName
+        name.isEnabled = true
+        submit.isEnabled = true
+        submit.title = saved ? "Rename" : "Save As…"
+        notice.textColor = .secondaryLabelColor
+        notice.stringValue = saved ? "Renames this PDF in its current folder." : "Choose a folder to save this new PDF."
+        let pop = NSPopover()
+        pop.behavior = .transient
+        pop.contentViewController = self
+        popover = pop
+        if ui.titleLabel.window != nil && !ui.titleLabel.isHiddenOrHasHiddenAncestor && ui.titleItem?.isHidden == false {
+            pop.show(relativeTo:ui.titleLabel.bounds,of:ui.titleLabel,preferredEdge:.minY)
+        } else {
+            pop.show(relativeTo:NSRect(x:ui.bounds.midX,y:0,width:1,height:1),of:ui,preferredEdge:.maxY)
+        }
+        view.window?.makeFirstResponder(name)
+        name.selectText(nil)
+    }
+    @objc func dismissPanel() {popover?.performClose(nil)}
+    @objc func apply() {
+        guard let d = workspace?.owner,!moving else {return}
+        var base = name.stringValue.trimmingCharacters(in:.whitespacesAndNewlines)
+        if base.lowercased().hasSuffix(".pdf") {base.removeLast(4)}
+        let filename = base + ".pdf"
+        guard !base.isEmpty, !base.hasPrefix("."), filename.utf8.count <= 255,
+              base.rangeOfCharacter(from:CharacterSet(charactersIn:"/:").union(.controlCharacters)) == nil else {
+            warn("Enter a valid name without a leading dot, slash or colon.")
+            return
+        }
+        guard let file = d.fileURL else {
+            dismissPanel()
+            guard let w = workspace?.window else {return}
+            let panel = NSSavePanel()
+            panel.allowedContentTypes = [.pdf]
+            panel.nameFieldStringValue = filename
+            panel.beginSheetModal(for:w) { result in
+                guard result == .OK, let url = panel.url else {return}
+                d.save(to:url,ofType:"com.adobe.pdf",for:.saveAsOperation) { error in
+                    if let error = error {d.presentError(error)}
+                }
+            }
+            return
+        }
+        let destination = file.deletingLastPathComponent().appendingPathComponent(filename)
+        if destination == file {dismissPanel();return}
+        guard !FileManager.default.fileExists(atPath:destination.path) else {
+            warn("A file with that name already exists. Choose a different name.")
+            return
+        }
+        moving = true
+        submit.isEnabled = false
+        name.isEnabled = false
+        d.move(to:destination) { [weak self] error in
+            guard let self = self else {return}
+            self.moving = false
+            self.name.isEnabled = true
+            self.submit.isEnabled = true
+            if let error = error {
+                Diagnostics.shared.failure(.renameFailed,error)
+                self.dismissPanel()
+                d.presentError(error)
+                return
+            }
+            self.workspace?.updateTitle()
+            self.dismissPanel()
+        }
+    }
+    func warn(_ reason:String) {
+        notice.textColor = .systemRed
+        notice.stringValue = reason
+        name.selectText(nil)
     }
 }

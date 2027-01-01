@@ -35,7 +35,7 @@ enum LocalFiles {
 // from an exception, an editing request, an OS log or a crash report.
 final class Diagnostics {
     enum Event: String, Codable {
-        case started, stopped, opened, saved, openFailed, saveFailed, invalidPDF, encryptedPDF
+        case started, stopped, opened, saved, renameFailed, openFailed, saveFailed, invalidPDF, encryptedPDF
         case serializationFailed, undoFailed, insertFailed, imageFailed, inlineEditFailed
         case engineLaunch, engineIO, engineExit, engineSignal, engineResponse, engineRejected
         case recoveryFound, recoveryRestored, recoveryDiscarded, recoveryRead, recoveryWrite

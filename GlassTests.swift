@@ -172,5 +172,40 @@ enum GlassTests {
         click(ui.modeSwitch.buttons[0])
         d.undoManager?.removeAllActions()
         print("Inline creation, inspector, search, ink, highlight, cancellation and saved annotations passed")
+
+        let sheet = NSMutableData()
+        var media = CGRect(x:0,y:0,width:1500,height:2100)
+        let context = CGContext(consumer:CGDataConsumer(data:sheet)!,mediaBox:&media,nil)!
+        context.beginPDFPage(nil)
+        context.translateBy(x:750,y:1050)
+        context.rotate(by:.pi/2)
+        context.textPosition = .zero
+        let run = NSAttributedString(string:"AB-51",attributes:[.font:NSFont(name:"Helvetica",size:6)!])
+        CTLineDraw(CTLineCreateWithAttributedString(run),context)
+        context.endPDFPage()
+        context.closePDF()
+        let drawing = PDFDocument(data:sheet as Data)!
+        drawing.page(at:0)!.rotation = 90
+        d.pdf = drawing
+        d.refresh(0)
+        click(ui.modeSwitch.buttons[1])
+        let mark = point(748,1044)
+        mouse(.leftMouseDown,v,mark)
+        mouse(.leftMouseUp,v,mark)
+        settle()
+        precondition(v.editor?.string == "AB-51" && v.scaleFactor > 2)
+        let bounds = v.outline.bounds
+        let corner = v.outline.convert(CGPoint(x:bounds.maxX-6,y:6),to:v.documentView)
+        precondition(hypot(corner.x-v.points[3].x,corner.y-v.points[3].y)<0.2)
+        v.editor?.selectAll(nil)
+        v.editor?.insertText("AB-15",replacementRange:v.editor!.selectedRange())
+        v.commit()
+        settle()
+        precondition(d.pdf.page(at:0)?.rotation == 90 && d.pdf.string?.contains("AB-15")==true)
+        precondition(v.bounds.contains(point(748,1044)))
+        click(ui.modeSwitch.buttons[0])
+        d.undoManager?.removeAllActions()
+        ui.fitPage()
+        print("Rotated sheet selection, high-zoom frame alignment and inline save passed")
     }
 }

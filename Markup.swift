@@ -89,11 +89,16 @@ extension Canvas {
     func beginText(on page:PDFPage, point:CGPoint) {
         guard let doc = document else {return}
         let box = page.bounds(for:.cropBox)
-        let width = min(260,max(12,box.width-point.x-8))
-        let x = max(0,min(point.x,box.width-width))
-        let y = max(0,min(point.y,box.height-24))
-        query = ["mode":"Add Text","x":x,"y":y,"page":doc.index(for:page)]
-        info = ["font":"Helvetica","text":"","size":14.0,"color":0,"leading":1.22]
+        let angle = CGFloat(page.rotation)
+        info = ["font":"Helvetica","text":"","size":14.0,"color":0,"leading":1.22,
+                "angle":angle,"sheet":max(box.width,box.height)>=1200]
+        let rotated = CGRect(origin:.zero,size:box.size).applying(CGAffineTransform(rotationAngle:angle * .pi/180))
+        let hit = inFrame(point)
+        let width = min(260,max(12,rotated.maxX-hit.x-8))
+        let x = max(rotated.minX,min(hit.x,rotated.maxX-width))
+        let y = max(rotated.minY,min(hit.y,rotated.maxY-24))
+        let raw = onPage(CGPoint(x:x,y:y))
+        query = ["mode":"Add Text","x":raw.x,"y":raw.y,"page":doc.index(for:page),"angle":angle]
         rect = CGRect(x:x,y:y,width:width,height:22)
         pageRef = page
         presentBox()

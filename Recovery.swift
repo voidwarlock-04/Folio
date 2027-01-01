@@ -14,6 +14,7 @@ struct PendingEdit: Codable {
     let size: Double
     let fallback: Bool
     var format: TextStyle? = nil
+    var angle: Double? = nil
 }
 
 final class RecoveryJournal {
@@ -226,7 +227,7 @@ extension Canvas {
               let kind = PendingEdit.Kind(rawValue: action), let page = query["page"] as? Int,
               let x = query["x"] as? CGFloat, let y = query["y"] as? CGFloat else { return nil }
         return PendingEdit(kind: kind, page: page, x: x, y: y, rect: rect,
-                           text: editor?.string, size: size, fallback: fallback.state == .on, format:style)
+                           text: editor?.string, size: size, fallback: fallback.state == .on, format:style, angle:textAngle)
     }
 
     func restoreDraft(_ draft: PendingEdit) throws {
@@ -238,6 +239,9 @@ extension Canvas {
         go(to:page)
         if draft.kind == .add {
             beginText(on:page,point:CGPoint(x:draft.x,y:draft.y))
+            // Drafts made before rotated-sheet editing used raw page axes.
+            info["angle"] = draft.angle ?? 0
+            query["angle"] = draft.angle ?? 0
             rect = draft.rect
         } else {
             let response = try engine(bytes, request)

@@ -25,7 +25,15 @@ Folio uses native Liquid Glass materials on macOS 26 and later. macOS 15 uses vi
 - **Edit** — The T and photo tools edit existing content. Click an empty area to add text or a PNG/JPEG. Choose **Edit → Add Text** or **Add Image** for explicit insertion. Drag side handles to rewrap a paragraph or stretch an image, and corners to scale. Adjust fonts, size, color, alignment, and line spacing in the inspector. **⌘Return** applies the edit and **Escape** cancels. Use the pen for freehand ink and the highlighter on selectable text. The info button controls their color and the pen width.
 - **Organize** — Use ⌘-click, Shift-click or ⌘A to select multiple pages. Drag the selection to reorder it or use Option and the left or right arrow key. Insert a PDF or blank page after the selection, rotate clockwise, extract a copy to a new PDF, or delete selected pages. A double-click returns to the chosen page in Read.
 
+Click the filename beside the Folio icon, or use **File → Rename…**. Return confirms the new name and Escape cancels. Folio keeps the PDF extension and checks for an existing filename. A new document opens a save panel so you can choose its folder.
+
 **⌘0** toggles the sidebar. **⌘I** toggles the inspector. At smaller window sizes controls adapt to the available space. Use the View menu for any toolbar items that move into the overflow menu.
+
+## Shop drawings
+
+Choose **Edit → T** in the workspace and click the center of a selectable label. Use the zoom percentage menu (up to 1000%) to separate close targets. On large sheets Folio prepares a text index for the current page in memory, zooms in on small labels, and keeps the edited area visible after Apply. Use **⌘9** to fit the sheet again. **Edit → Add Text** inserts a new label in the on-screen reading direction.
+
+Folio handles right-angle page rotations, angled labels, compressed lettering and some custom CAD font encodings. Sheets with a side of at least 1200 points or more than 350 text runs use individual labels instead of automatically joining neighboring lines. The editor checks which glyphs the PDF engine removes before accepting a label edit. If labels overlap or the original font lacks a character, you may need to pick an installed font, shorten the text or add a separate note. Check the exported drawing at high zoom. Text converted to outlines, scans and CAD geometry are outside the text editor’s scope.
 
 ## Recovering unsaved work
 

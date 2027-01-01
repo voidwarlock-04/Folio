@@ -57,7 +57,15 @@ grep -q 'Recovery.swift' "$scratch/lines.txt"
 echo "Verified app and dSYM UUID $uuid"
 ditto -c -k --keepParent --norsrc --noextattr "$symbols" "build/$name.dSYM.zip"
 "$bin" --test
-"$bin" --window-test
+if ! "$bin" --window-test > "$scratch/window.log" 2>&1; then
+    cat "$scratch/window.log"
+    exit 1
+fi
+cat "$scratch/window.log"
+if grep -Fq "Drawing a PDFPage when its PDFDocument is nil" "$scratch/window.log"; then
+    echo "PDFKit attempted to draw a detached page."
+    exit 1
+fi
 "$bin" --support-test
 ln -s /Applications "$stage/Applications"
 cp RELEASE.md "$stage/"

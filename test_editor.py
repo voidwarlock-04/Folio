@@ -42,3 +42,48 @@ for alignment in range(4):
     if alignment == 2: assert abs(right-240) < .25
     if alignment == 3: assert abs(left-20)<.25 and abs(right-240)<.25
 print("Saved style, line spacing and all four alignments passed")
+
+# A synthetic plot with real vector lines, closely spaced callouts, a rotated
+# media box and an arbitrary text matrix. Never use a customer PDF in CI.
+import json
+from edit import EditError, verify_removal, text_angle, text_blocks, line_box
+
+for angle in (0,90,180,270,32,118):
+    drawing = pdf.open()
+    p = drawing.new_page(width=1440,height=2060)
+    p.set_rotation(90)
+    p.draw_line((760,980),(840,1040),color=(0,0,1))
+    origin = pdf.Point(800,1000)
+    matrix = pdf.Matrix(.82,1)*pdf.Matrix(angle)
+    p.insert_text(origin,"AB-51",fontsize=6,morph=(origin,matrix))
+    neighbor = origin + pdf.Point(0,7)*pdf.Matrix(-angle)
+    p.insert_text(neighbor,"AB-52",fontsize=6,morph=(neighbor,matrix))
+    p.insert_text((120,210),"Other",fontsize=8)
+    cache = json.dumps(edit(drawing,dict(mode='Index Text',page=0)))
+    rows = [(l,s) for b in json.loads(cache)['blocks'] for l in b['lines'] for s in l['spans']]
+    line,run = next((l,s) for l,s in rows if s['text']=='AB-51')
+    frame = line_box(line,run)
+    center = (frame.tl+frame.br)*.5*pdf.Matrix(-text_angle(line))
+    hit = dict(mode='Edit Text',page=0,x=center.x,y=center.y,index=cache)
+    found = edit(drawing,hit)
+    assert found['sheet'] and found['text']=='AB-51' and abs((found['angle']-angle+180)%360-180)<.01
+    data = edit(drawing,dict(hit,text='AB-61',width=found['width'],size=found['size']))
+    updated = pdf.open(stream=data,filetype='pdf')
+    page = updated[0]
+    assert page.rotation==90 and len(page.get_cdrawings())==1
+    labels = [(l,s) for b in text_blocks(page) for l in b['lines'] for s in l['spans']]
+    assert sorted(s['text'] for _,s in labels)==['AB-52','AB-61','Other']
+    l,s = next((l,s) for l,s in labels if s['text']=='AB-61')
+    assert abs((text_angle(l)-angle+180)%360-180)<.01
+    assert pdf.Point(s['origin']).distance_to(origin)<.04
+    # Add text in the on-screen reading direction of a rotated sheet.
+    more=edit(updated,dict(mode='Add Text',page=0,x=400,y=1100,text='Plan',size=9,width=80))
+    out=pdf.open(stream=more,filetype='pdf')
+    assert any(text_angle(l)==90 and s['text']=='Plan' for b in text_blocks(out[0]) for l in b['lines'] for s in l['spans'])
+
+try:
+    verify_removal([('A',(4,5)),('B',(4,6))],[],[dict(text='A',origin=(4,5),size=5)],pdf.Matrix(0),[pdf.Rect(2,1,8,6)])
+    raise AssertionError('Unexpected neighboring glyph removal accepted')
+except EditError as e:
+    assert e.reason=='overlap'
+print('Rotated and condensed labels, text index, vector preservation and neighbor protection passed')
