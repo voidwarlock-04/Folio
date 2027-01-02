@@ -50,7 +50,7 @@ final class Inspector:NSObject,NSTextFieldDelegate {
     var content:[NSView] = []
     var apply = NSButton(), cancel = NSButton(), replace = NSButton(), delete = NSButton()
     var kind = "Info"
-    let families = ["Helvetica Neue","Helvetica","Arial","Avenir Next","Courier New","Georgia","Menlo","Palatino","Times New Roman","Trebuchet MS","Verdana"]
+    let families = ["Helvetica Neue","Helvetica","Arial","Arial Narrow","Avenir Next","Courier New","Georgia","Menlo","Palatino","Times New Roman","Trebuchet MS","Verdana"]
     var faces:[String] = []
     let hint = NSTextField(wrappingLabelWithString:"")
 
@@ -152,13 +152,35 @@ final class Inspector:NSObject,NSTextFieldDelegate {
         kind = "Info"
         if root.mode == .edit {
             if v.editor != nil {kind = "Text"}
+            else if v.vector != nil && v.pageRef != nil {kind = v.mode}
             else if v.pageRef != nil {kind = "Image"}
             else if ["Pen","Highlight"].contains(v.mode) {kind = v.mode}
         }
         heading.stringValue = kind == "Info" ? "Document" : kind
-        sizeStep.minValue = 1
+        apply.title = kind == "Outlined Text" ? "Type Replacement" : "Apply"
+        delete.title = kind == "Linework" ? "Delete Selection" : "Delete Image"
+        colorLabel.stringValue = "Color"
+        sizeStep.increment = kind == "Linework" ? 0.1 : 1
+        sizeStep.minValue = kind == "Linework" ? 0 : 1
         sizeStep.maxValue = kind == "Image" ? 10000 : (kind == "Pen" ? 30 : 300)
         switch kind {
+        case "Linework","Outlined Text":
+            let count = v.info["count"] as? Int ?? 0
+            let selected = count == 1 ? "1 path selected." : "\(count) paths selected."
+            if kind == "Linework" {
+                colorLabel.stringValue = "Change Color"
+                loadColors(v.query["ink"] as? Int ?? 0)
+                color.insertItem(withTitle:"Original",at:0)
+                if v.query["ink"] == nil {color.selectItem(at:0)}
+                fontLabel.stringValue = "Stroke (pt)"
+                sizeStep.maxValue = 100
+                let weight = (v.query["weight"] ?? v.info["strokeWidth"]) as? Double ?? 1
+                sizeStep.doubleValue = weight
+                size.stringValue = count>1 && v.query["weight"] == nil ? "Mixed" : number(weight)
+                hint.stringValue = selected+" Drag to move. Drag either handle on a single straight line to adjust its endpoints."
+            } else {
+                hint.stringValue = selected+" Check the highlighted paths. Typing a replacement removes these outlines on Apply. Choose the font in the text inspector."
+            }
         case "Text":
             let name = v.style.face ?? v.info["font"] as? String ?? "Helvetica"
             let title = NSFont(name:name,size:14)?.familyName ?? name
@@ -184,9 +206,24 @@ final class Inspector:NSObject,NSTextFieldDelegate {
             let page = root.mode == .organize ? (root.grid.selection.min() ?? 0) : root.current
             let b = d.pdf.page(at:page)?.bounds(for:.cropBox) ?? .zero
             details.stringValue = "\(d.displayName ?? "Untitled")\n\n\(d.pdf.pageCount) page\(d.pdf.pageCount == 1 ? "" : "s")\n\nPage \(page+1)\n\(Int(b.width)) × \(Int(b.height)) pt\n\nPDF \(d.pdf.majorVersion).\(d.pdf.minorVersion)"
-            if root.mode == .edit {details.stringValue += "\n\nClick text or an image to edit it. Click an empty area to add one."}
+            if root.mode == .edit {
+                switch v.mode {
+                case "Linework": details.stringValue += "\n\nClick a path or drag around a group. Select a single straight line to move its endpoints."
+                case "Outlined Text": details.stringValue += "\n\nDrag around one horizontal label. Inspect the highlighted paths before typing replacement text."
+                default: details.stringValue += "\n\nClick text or an image to edit it. Click an empty area to add one."
+                }
+            }
         }
-        if kind == "Text" {fontLabel.stringValue = "Font"}
+        if kind == "Text" {
+            fontLabel.stringValue = "Font"
+            if v.info["originalShow"] as? Bool == true {
+                hint.stringValue = "Original PDF lettering. Keep the same character count and formatting to retain the original positions."
+            } else if v.info["outlineReplacement"] as? Bool == true {
+                hint.stringValue = "Outlined type has no font data. Choose a face and adjust the size to fit."
+            } else if v.info["sheet"] as? Bool == true {
+                hint.stringValue = "Estimated spacing. Check the edited label at high zoom before saving."
+            } else {hint.stringValue = ""}
+        }
         arrange(width:panel.bounds.width,height:panel.bounds.height)
     }
     func number(_ value:Double) -> String {String(format:"%.2f",value).replacingOccurrences(of:"\\.?0+$",with:"",options:.regularExpression)}
@@ -212,6 +249,20 @@ final class Inspector:NSObject,NSTextFieldDelegate {
         }
         var bottom:CGFloat = 430
         switch kind {
+        case "Outlined Text":
+            place(hint,63,124)
+            place(apply,202,34)
+            place(cancel,246,32)
+            bottom = 300
+        case "Linework":
+            place(colorLabel,73,20)
+            place(color,100)
+            if canvas?.info["stroked"] as? Bool == true {place(fontLabel,152,20,0,w-90);value(size,sizeStep,149)}
+            place(hint,192,90)
+            place(apply,296,34,0,(w-8)/2)
+            place(cancel,296,34,(w+8)/2,(w-8)/2)
+            place(delete,345,32)
+            bottom = 402
         case "Text":
             place(separators[0],61,1)
             place(fontLabel,76,20)
@@ -232,6 +283,10 @@ final class Inspector:NSObject,NSTextFieldDelegate {
             place(cancel,435,34,(w+8)/2,(w-8)/2)
             if let v = canvas, v.query["mode"] as? String != "Add Text" {place(v.fallback,488,22)}
             bottom = 536
+            if !hint.stringValue.isEmpty {
+                place(hint,516,83)
+                bottom = 614
+            }
         case "Image":
             place(fontLabel,78,20,0,w-90)
             value(size,sizeStep,75)
@@ -259,10 +314,18 @@ final class Inspector:NSObject,NSTextFieldDelegate {
         guard !syncing,let v = canvas else {return}
         if sender === sizeStep {size.doubleValue = sizeStep.doubleValue}
         if sender === lineStep {line.stringValue = number(lineStep.doubleValue)}
-        let val = min(sizeStep.maxValue,max(1,size.doubleValue))
+        let val = min(sizeStep.maxValue,max(sizeStep.minValue,size.doubleValue))
         sizeStep.doubleValue = val
         if sender === size || sender === sizeStep {size.stringValue = number(val)+" pt"}
-        if kind == "Image" {
+        if kind == "Linework" {
+            if sender === color {
+                let index = color.indexOfSelectedItem - 1
+                if colors.indices.contains(index) {v.query["ink"] = colors[index].1}
+                else {v.query.removeValue(forKey:"ink")}
+            } else if sender === size || sender === sizeStep {
+                v.query["weight"] = val
+            } else {return}
+        } else if kind == "Image" {
             guard v.rect.width>0 else {return}
             v.rect.size.height *= val/v.rect.width
             v.rect.size.width = val
@@ -292,9 +355,9 @@ final class Inspector:NSObject,NSTextFieldDelegate {
     }
     @objc func applyNow() {
         panel.window?.makeFirstResponder(nil)
-        canvas?.commit()
+        if canvas?.vector != nil {canvas?.applyPaths()} else {canvas?.commit()}
     }
     @objc func cancelNow() {canvas?.cancelEdit()}
     @objc func chooseReplacement() {canvas?.replaceImage()}
-    @objc func deleteImage() {canvas?.deleteImage()}
+    @objc func deleteImage() {if kind=="Linework" {canvas?.removePaths()} else {canvas?.deleteImage()}}
 }

@@ -1,6 +1,7 @@
 import sys,json,os,math
 sys.path.insert(0,os.path.dirname(__file__))
 import pymupdf as m
+import drawing, lettering
 m.TOOLS.set_small_glyph_heights(True)
 class EditError(ValueError):
     def __init__(self, message, reason):
@@ -116,7 +117,10 @@ def original_font(d,p,name):
     return mapped_subset(d,hits[0],buf,name)
 
 def text_blocks(p):
-    return p.get_text('dict',flags=m.TEXTFLAGS_DICT & ~m.TEXT_PRESERVE_IMAGES)['blocks']
+    flags=m.TEXTFLAGS_DICT & ~m.TEXT_PRESERVE_IMAGES
+    if max(p.rect.width,p.rect.height)>=1200:
+        flags |= m.TEXT_INHIBIT_SPACES
+    return p.get_text('dict',flags=flags)['blocks']
 
 def text_angle(line):
     dx,dy = line['dir']
@@ -212,6 +216,25 @@ def edit(d,q):
     point=m.Point(q['x'],q['y'])
     box=p.rect*p.derotation_matrix
     check(not any(a.type[0]==12 for a in p.annots()),'This page has pending redactions.', 'redactions')
+    outline=None
+    if mode in ('Linework','Outlined Text'):
+        try:
+            selection=drawing.vector_selection(p,q)
+            if not q.get('apply') and 'text' not in q:
+                return selection[2]
+            check(q.get('selection')==selection[2]['selection'],'Select these paths again.','overlap')
+            if mode=='Linework':
+                drawing.change_vectors(p,q,selection)
+                return d.tobytes(garbage=3,deflate=True)
+            check(q.get('text','').strip(),'Type replacement text or cancel to keep the original paths.','noTextHit')
+            outline=selection[2]
+            drawing.change_vectors(p,q,selection)
+            mode='Add Text'
+        except drawing.Unsupported as error:
+            raise EditError(str(error),'invalidData')
+        except (ValueError,IndexError,OverflowError,RuntimeError,drawing.zlib.error):
+            raise EditError('Folio could not isolate these paths safely.','invalidData')
+    show=None
     if mode in ('Edit Text','Add Text'):
         # Points and redactions are always in unrotated crop coordinates.
         # Inline frames, measurements and reflow use the text baseline axes.
@@ -223,11 +246,11 @@ def edit(d,q):
             group=[]
             angle=q.get('angle',p.rotation)
             mat=m.Matrix(angle)
-            start=point*mat
+            start=m.Point(outline['rect'][:2]) if outline else point*mat
             r=m.Rect(start.x,start.y,start.x+q['width'],start.y+q['size'])
             name='Helvetica'
             buf=None
-            s=dict(size=q['size'],origin=(start.x,start.y+.8*q['size']),color=0)
+            s=dict(size=q['size'],origin=(start.x,start.y+(.72 if outline else .8)*q['size']),color=0)
             old=''
         else:
             hit=select_span(allspans,point,max(0,min(6,q.get('tolerance',0))))
@@ -258,12 +281,25 @@ def edit(d,q):
             for other in boxes[1:]: r.include_rect(other)
             old=' '.join(t['text'].strip() for t in group)
             name=s['font'].split('+')[-1]
-            buf=original_font(d,p,name)
+            if len(group)==1:
+                try: show=lettering.original_show(p,s,angle)
+                except (ValueError,IndexError,OverflowError,RuntimeError,drawing.zlib.error):
+                    show=None
+            if show and not (sheet or angle or abs(show.scale-1)>.001 or 'Narrow' in name or 'Condensed' in name):
+                show=None
+            if show:
+                # MuPDF's extracted size is the geometric mean of the two
+                # axes. The vertical em comes from the actual PDF text matrix.
+                baseline=(m.Point(s['origin'])*mat).y
+                r.y0=baseline-(baseline-r.y0)*show.em/s['size']
+                r.y1=r.y0+show.em
+            buf=original_font(d,p,name) if 'text' not in q else None
             if 'text' not in q:
                 import base64
                 center=(boxes[0].tl+boxes[0].br)*.5*m.Matrix(-angle) if q.get('tolerance') else point
                 return dict(text=old,leading=(group[1]["origin"][1]-s["origin"][1])/s["size"] if len(group)>1 else 1.22,
-                            size=s['size'],rect=list(r),width=r.width,font=name,color=s['color'],sheet=sheet,
+                            size=show.em if show else s['size'],rect=list(r),width=r.width,font=name,color=s['color'],sheet=sheet,
+                            **(dict(show.metadata(),baseline=baseline-r.y0) if show else {}),
                             angle=angle,hit=list(center),embedded=base64.b64encode(buf).decode() if buf else '')
         others=[]
         for block,idx,t in allspans:
@@ -283,6 +319,22 @@ def edit(d,q):
         check(1<=size<=300,'Choose a size between 1 and 300 pt.', 'invalidSize')
         x,y=q.get('anchor',[r.x0,r.y0])
         width=q.get('width',(box*mat).x1-x)
+        if show and not q.get('face') and not q.get('alignment') and abs(size-show.em)<.0001 and (
+                abs(x-r.x0)+abs(y-r.y0)<.001 and q.get('color',s['color'])==s['color'] and '\n' not in text):
+            replacement=show.replacement(text)
+            if replacement:
+                changes,advance=replacement
+                if advance>r.width+.02:
+                    extension=m.Rect(r.x1,r.y0,r.x0+advance,r.y1)*m.Matrix(-angle)
+                    check(box.contains(extension) and not collides(extension),
+                          'The new label would touch other text or leave the page.', 'overlap')
+                if abs(width-r.width)<.01 or advance<=width+.02:
+                    drawing.patch(p,show.data,changes)
+                    return d.tobytes(garbage=3,deflate=True)
+            elif not q.get('fallback'):
+                check(False,'These characters or this length cannot use the original glyphs and positions. Choose a font or allow substitution.', 'unsupportedFont')
+        if group and not q.get('face'):
+            buf=original_font(d,p,name)
         if q.get('face'):
             name=q['face']
             buf=font_face(q['fontPath'],name)
@@ -309,9 +361,11 @@ def edit(d,q):
         align=q.get('alignment',0)
         color=m.sRGB_to_pdf(int(q.get('color',s['color'])))
         origin=m.Point(s['origin'])*mat if group else m.Point(s['origin'])
-        baseline=y+(origin.y-r.y0)*size/s['size']
+        baseline=y+(origin.y-r.y0)*size/(show.em if show else s['size'])
         squeeze=1
-        if group and sheet and text and not q.get('face') and old:
+        if show and not q.get('face'):
+            squeeze=show.scale
+        elif group and sheet and text and not q.get('face') and old:
             # Preserve the horizontal scaling of condensed CAD lettering.
             measured=font.text_length(old,fontsize=s['size'])
             if measured>0: squeeze=max(.4,min(1.7,r.width/measured))
@@ -411,7 +465,20 @@ def edit(d,q):
 if __name__=='__main__':
     try:
         q=json.loads(sys.stdin.buffer.readline())
-        out=edit(m.open(stream=sys.stdin.buffer.read(),filetype='pdf'),q)
+        data=sys.stdin.buffer.read()
+        if q['mode'] in ('Create PDF','Export PDF'):
+            import conversion,contextlib,io
+            try:
+                with contextlib.redirect_stdout(io.StringIO()):
+                    m.TOOLS.mupdf_display_errors(False)
+                    m.TOOLS.mupdf_display_warnings(False)
+                    out=b'FOLIO-FILE\n'+conversion.convert(data,q)
+            except conversion.ConversionError as exc:
+                raise EditError(str(exc),'invalidData')
+            except Exception:
+                raise EditError('Conversion failed. Check that the file is readable and unlocked. Try a different format or use Print in the source app.','invalidData')
+        else:
+            out=edit(m.open(stream=data,filetype='pdf'),q)
         sys.stdout.buffer.write(out if isinstance(out,bytes) else json.dumps(out).encode())
     except EditError as e:
         sys.stdout.write(json.dumps(dict(error=str(e), reason=e.reason)))

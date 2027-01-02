@@ -9,6 +9,7 @@ python3 -m venv build/release-env
 . build/release-env/bin/activate
 python -m pip install -r requirements.txt pyinstaller==6.14.2
 python test_editor.py
+python test_conversion.py
 scratch=$(mktemp -d /private/tmp/FolioRelease.XXXXXXXX)
 trap 'python -c "import shutil,sys; shutil.rmtree(sys.argv[1])" "$scratch"' EXIT
 stage="$scratch/disk"
@@ -18,10 +19,16 @@ mkdir -p "$res" "$app/Contents/MacOS"
 cp Info.plist "$app/Contents/"
 plutil -insert LSMinimumSystemVersion -string 15.0 "$app/Contents/Info.plist"
 cp Folio.icns LICENSE RELEASE.md "$res/"
-python -m PyInstaller -y --onedir --name engine --collect-all pymupdf --collect-submodules fontTools.ttLib.tables --distpath "$res" --specpath build --workpath build/freeze edit.py
+python -m PyInstaller -y --onedir --name engine --collect-all pymupdf --collect-data docx --collect-data pptx --collect-submodules fontTools.ttLib.tables --distpath "$res" --specpath build --workpath build/freeze edit.py
 python - <<'PY' > "$res/ThirdParty.txt"
 import sys,sysconfig,pathlib
 from importlib.metadata import distribution
+for name in ("python-docx","python-pptx","xlsxwriter","openpyxl","et-xmlfile","pillow","lxml","typing-extensions","defusedxml"):
+    dist=distribution(name)
+    print(name,dist.version,"https://pypi.org/project/"+name+"/"+dist.version+"/")
+    for path in dist.files:
+        if ".dist-info/" in str(path) and any(k in path.name.upper() for k in ("LICENSE","COPYING","NOTICE")):
+            print(path.read_text())
 fonttools=distribution("fonttools")
 print("FontTools",fonttools.version,"https://github.com/fonttools/fonttools")
 for path in fonttools.files:
@@ -35,11 +42,11 @@ print("MuPDF source https://github.com/ArtifexSoftware/mupdf/tree/"+pymupdf.Vers
 print("PyInstaller 6.14.2 bootloader and license exception https://github.com/pyinstaller/pyinstaller/tree/v6.14.2")
 PY
 # Compile from a neutral temporary path so DWARF never names a developer's home.
-cp main.swift Diagnostics.swift Recovery.swift SupportTests.swift Glass.swift Inspector.swift Pages.swift Markup.swift GlassTests.swift "$scratch/"
+cp main.swift Diagnostics.swift Recovery.swift SupportTests.swift Glass.swift Inspector.swift Pages.swift Vectors.swift Convert.swift Markup.swift GlassTests.swift "$scratch/"
 (
     cd "$scratch"
     export TMPDIR="$scratch/"
-    swiftc -g -O -module-cache-path modules main.swift Diagnostics.swift Recovery.swift SupportTests.swift Glass.swift Inspector.swift Pages.swift Markup.swift GlassTests.swift -o Folio
+    swiftc -g -O -module-cache-path modules main.swift Diagnostics.swift Recovery.swift SupportTests.swift Glass.swift Inspector.swift Pages.swift Vectors.swift Convert.swift Markup.swift GlassTests.swift -o Folio
     mv Folio.dSYM Folio.app.dSYM
 )
 symbols="$scratch/Folio.app.dSYM"

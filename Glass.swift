@@ -230,15 +230,15 @@ final class Workspace: TopView, NSToolbarDelegate, NSSharingServicePickerDelegat
             modeSwitch.buttons.append(b)
         }
         modeSwitch.buttons[0].chosen = true
-        let icons = ["textformat.size","photo","pencil.and.scribble","highlighter"]
-        for (i,t) in ["Edit Text","Edit Image","Pen","Highlight"].enumerated() {
+        let icons = ["textformat.size","photo","pencil.and.scribble","highlighter","line.diagonal","textformat.abc.dottedunderline"]
+        for (i,t) in ["Edit Text","Edit Image","Pen","Highlight","Linework","Outlined Text"].enumerated() {
             let b = ToolButton(t,symbol:icons[i],pointSize:19) { [weak self] in self?.useTool(t) }
             if i == 0 {
                 b.title = "T"
                 b.font = NSFont(name:"TimesNewRomanPSMT",size:25)
                 b.imagePosition = .noImage
             }
-            b.toolTip = ["Edit text or click whitespace to add text","Edit an image or click whitespace to insert one","Draw on a page","Drag across text to highlight"][i]
+            b.toolTip = ["Edit text or click whitespace to add text","Edit an image or click whitespace to insert one","Draw on a page","Drag across text to highlight","Linework — Click a path or drag around a group. Drag the selection or its endpoints.","Outlined Text — Drag around one label, review the paths and type its replacement."][i]
             palette.body.addSubview(b)
             editButtons.append(b)
         }
@@ -298,7 +298,7 @@ final class Workspace: TopView, NSToolbarDelegate, NSSharingServicePickerDelegat
     }
     @objc func showRename() { renamer.show() }
     func toolbarAllowedItemIdentifiers(_ toolbar:NSToolbar) -> [NSToolbarItem.Identifier] {
-        [.init("panel"),.init("title"),.flexibleSpace,.init("modes"),.flexibleSpace,.init("find"),.init("info"),.init("share")]
+        [.init("panel"),.init("title"),.flexibleSpace,.init("modes"),.flexibleSpace,.init("find"),.init("convert"),.init("info"),.init("share")]
     }
     func toolbarDefaultItemIdentifiers(_ toolbar:NSToolbar) -> [NSToolbarItem.Identifier] { toolbarAllowedItemIdentifiers(toolbar) }
     func toolbar(_ toolbar:NSToolbar, itemForItemIdentifier id:NSToolbarItem.Identifier, willBeInsertedIntoToolbar flag:Bool) -> NSToolbarItem? {
@@ -346,6 +346,7 @@ final class Workspace: TopView, NSToolbarDelegate, NSSharingServicePickerDelegat
         case "panel": t.image = glyph("sidebar.left"); t.label = "Toggle Sidebar"; t.action = #selector(toggleSidebar)
         case "find": t.image = glyph("magnifyingglass"); t.label = "Find"; t.action = #selector(toggleFind)
         case "info": t.image = glyph("info.circle"); t.label = "Inspector"; t.action = #selector(toggleInfo)
+        case "convert": t.image = glyph("arrow.triangle.2.circlepath"); t.label = "Convert"; t.action = #selector(conversionMenu(_:))
         case "share": t.image = glyph("square.and.arrow.up"); t.label = "Share"; t.action = #selector(share)
         default: return nil
         }
@@ -357,7 +358,7 @@ final class Workspace: TopView, NSToolbarDelegate, NSSharingServicePickerDelegat
         guard let v = owner?.view else {return false}
         if v.dirty { v.commit() }
         if v.dirty { return false }
-        if v.pageRef != nil {v.cancelEdit()}
+        if v.pageRef != nil || v.vector != nil {v.cancelEdit()}
         return true
     }
     func switchMode(_ newMode: Mode) {
@@ -392,7 +393,7 @@ final class Workspace: TopView, NSToolbarDelegate, NSSharingServicePickerDelegat
         if mode != .edit {switchMode(.edit)}
         guard mode == .edit,finish() else {return}
         v.tools.selectItem(withTitle:tool)
-        v.toolTip = nil
+        v.toolTip = v.vectorMode ? editButtons[tool=="Linework" ? 4 : 5].toolTip : nil
         toolChanged()
         window?.makeFirstResponder(v)
         if tool == "Highlight",let s = v.currentSelection,!(s.string ?? "").isEmpty {v.highlight(s)}
@@ -400,7 +401,7 @@ final class Workspace: TopView, NSToolbarDelegate, NSSharingServicePickerDelegat
     func toolChanged() {
         let active = owner?.view.mode.replacingOccurrences(of:"Add ",with:"Edit ")
         for (i,b) in editButtons.enumerated() {
-            b.chosen = ["Edit Text","Edit Image","Pen","Highlight"][i] == active
+            b.chosen = ["Edit Text","Edit Image","Pen","Highlight","Linework","Outlined Text"][i] == active
         }
         inspector.sync()
         owner?.view.warmIndex()
@@ -656,8 +657,10 @@ final class Workspace: TopView, NSToolbarDelegate, NSSharingServicePickerDelegat
             return
         }
         if editing {
-            palette.frame = CGRect(x:left+(usable-216)/2,y:top+10,width:216,height:42)
-            for (i,b) in editButtons.enumerated() {b.frame = CGRect(x:6+CGFloat(i)*51,y:4,width:51,height:34)}
+            let w = min(usable-14,318)
+            let step = (w-12)/CGFloat(editButtons.count)
+            palette.frame = CGRect(x:left+(usable-w)/2,y:top+10,width:w,height:42)
+            for (i,b) in editButtons.enumerated() {b.frame = CGRect(x:6+CGFloat(i)*step,y:4,width:step,height:34)}
         }
         let y:CGFloat = top+(editing ? 56 : 10)
         let bottom:CGFloat = zoom.isHidden ? 4 : 56

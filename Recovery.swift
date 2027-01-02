@@ -4,7 +4,7 @@ import Darwin
 
 // Recovery is private document storage. Never pass this data to Diagnostics.
 struct PendingEdit: Codable {
-    enum Kind: String, Codable { case text = "Edit Text", image = "Edit Image", add = "Add Text" }
+    enum Kind: String, Codable { case text = "Edit Text", image = "Edit Image", add = "Add Text", outlines = "Outlined Text", paths = "Linework" }
     let kind: Kind
     let page: Int
     let x: Double
@@ -15,6 +15,7 @@ struct PendingEdit: Codable {
     let fallback: Bool
     var format: TextStyle? = nil
     var angle: Double? = nil
+    var path: PathDraft? = nil
 }
 
 final class RecoveryJournal {
@@ -227,14 +228,15 @@ extension Canvas {
               let kind = PendingEdit.Kind(rawValue: action), let page = query["page"] as? Int,
               let x = query["x"] as? CGFloat, let y = query["y"] as? CGFloat else { return nil }
         return PendingEdit(kind: kind, page: page, x: x, y: y, rect: rect,
-                           text: editor?.string, size: size, fallback: fallback.state == .on, format:style, angle:textAngle)
+                           text: editor?.string, size: size, fallback: fallback.state == .on, format:style, angle:textAngle, path:vectorMode ? PathDraft(query) : nil)
     }
 
     func restoreDraft(_ draft: PendingEdit) throws {
         guard let pdf = document, draft.page >= 0, draft.page < pdf.pageCount,
               let page = pdf.page(at: draft.page), let bytes = pdf.dataRepresentation(),
               !draft.rect.isEmpty, draft.size.isFinite, draft.size > 0 else { throw CocoaError(.fileReadCorruptFile) }
-        let request: [String: Any] = ["mode": draft.kind.rawValue, "page": draft.page, "x": CGFloat(draft.x), "y": CGFloat(draft.y)]
+        var request: [String: Any] = ["mode": draft.kind.rawValue, "page": draft.page, "x": CGFloat(draft.x), "y": CGFloat(draft.y)]
+        draft.path?.restore(&request)
         tools.selectItem(withTitle: draft.kind.rawValue)
         go(to:page)
         if draft.kind == .add {
@@ -251,7 +253,7 @@ extension Canvas {
             info = object
             pageRef = page
             rect = draft.rect
-            presentBox()
+            if draft.kind == .paths {presentVectors()} else {presentBox()}
         }
         if let saved = draft.format, (0...3).contains(saved.alignment), (0.9...4).contains(saved.leading) { style = saved }
         size = draft.size

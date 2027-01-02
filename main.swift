@@ -98,7 +98,7 @@ func insert(_ source:PDFDocument, into doc:PDFDocument, at index:Int) {
         let root = Workspace(frame:w.contentView!.bounds)
         w.contentView = root
         view.owner = self
-        view.tools.addItems(withTitles:["Select","Edit Text","Edit Image","Add Image","Pen","Highlight","Add Text"])
+        view.tools.addItems(withTitles:["Select","Edit Text","Edit Image","Add Image","Pen","Highlight","Add Text","Linework","Outlined Text"])
         view.setup()
         search.target = self
         search.action = #selector(findNext)
@@ -118,6 +118,8 @@ func insert(_ source:PDFDocument, into doc:PDFDocument, at index:Int) {
     @objc func sharePDF(_ sender:Any?) {space?.share()}
     @objc func addType(_ sender:Any?) {space?.useTool("Add Text")}
     @objc func addPhoto(_ sender:Any?) {space?.useTool("Add Image")}
+    @objc func linework(_ sender:Any?) {space?.useTool("Linework")}
+    @objc func outlinedText(_ sender:Any?) {space?.useTool("Outlined Text")}
     @objc func plus(_ sender:Any?) {space?.magnify(1.2)}
     @objc func minus(_ sender:Any?) {space?.magnify(1/1.2)}
     @objc func fit(_ sender:Any?) {space?.fitPage()}
@@ -188,7 +190,7 @@ let delegate = Delegate()
 app.delegate = delegate
 app.setActivationPolicy(.regular)
 let menu = NSMenu()
-for (title,commands) in [("Folio",["Quit Folio|terminate:|q"]),("File",["New|newDocument:|n","Open…|openDocument:|o","Close|performClose:|w","Save|saveDocument:|s","Save As…|saveDocumentAs:|S","Rename…|renamePDF:|","Share…|sharePDF:|"]),("Edit",["Undo|undo:|z","Redo|redo:|Z","Cut|cut:|x","Copy|copy:|c","Paste|paste:|v","Select All|selectAll:|a","Find…|findInFolio:|f","Find Next|nextInFolio:|g","Add Text|addType:|","Add Image|addPhoto:|"]),("View",["Read|readMode:|1","Edit|editMode:|2","Organize|organizeMode:|3","Toggle Sidebar|togglePanel:|0","Toggle Inspector|showInspector:|i","Zoom In|plus:|=","Zoom Out|minus:|-","Fit Page|fit:|9"])] {
+for (title,commands) in [("Folio",["Quit Folio|terminate:|q"]),("File",["New|newDocument:|n","Open…|openDocument:|o","Create PDF from Files…|createFromFiles:|","Export PDF…|exportConverted:|E","Print to Folio Setup…|printWorkflow:|","Close|performClose:|w","Save|saveDocument:|s","Save As…|saveDocumentAs:|S","Rename…|renamePDF:|","Share…|sharePDF:|"]),("Edit",["Undo|undo:|z","Redo|redo:|Z","Cut|cut:|x","Copy|copy:|c","Paste|paste:|v","Select All|selectAll:|a","Find…|findInFolio:|f","Find Next|nextInFolio:|g","Add Text|addType:|","Add Image|addPhoto:|","Edit Linework|linework:|","Replace Outlined Text…|outlinedText:|"]),("View",["Read|readMode:|1","Edit|editMode:|2","Organize|organizeMode:|3","Toggle Sidebar|togglePanel:|0","Toggle Inspector|showInspector:|i","Zoom In|plus:|=","Zoom Out|minus:|-","Fit Page|fit:|9"])] {
     let sub = NSMenu(title:title)
     menu.addItem(withTitle:title,action:nil,keyEquivalent:"").submenu = sub
     for command in commands {
@@ -225,6 +227,7 @@ if CommandLine.arguments.contains("--window-test") {
         precondition(doc.view.frame.width >= 320 && doc.view.frame.maxX<=width)
     }
     try GlassTests.run(doc)
+    try ConversionTests.run()
     print("Window and page insertion passed")
     if let file = CommandLine.arguments.last,file.hasSuffix(".pdf") {
         let v = doc.view
@@ -389,6 +392,7 @@ class Canvas:PDFView,NSTextViewDelegate {
     var size:CGFloat = 12, initialSize:CGFloat = 12
     var drag:Int?
     var style = TextStyle()
+    var vector:PathGesture?
     var stroke:Stroke?
     var penWidth:CGFloat = 2
     var penColor = 0x1056ff
@@ -419,6 +423,8 @@ class Canvas:PDFView,NSTextViewDelegate {
         if wasDirty { owner?.cancelDraft() }
     }
     func resetEdit() {
+        vector?.overlay.removeFromSuperview()
+        vector = nil
         if editor != nil {window?.makeFirstResponder(self)}
         editor?.removeFromSuperview()
         preview = nil
@@ -445,7 +451,7 @@ class Canvas:PDFView,NSTextViewDelegate {
         return self
     }
     func handle(_ pos:CGPoint)->Int? {
-        guard pageRef != nil else {return nil}
+        guard pageRef != nil,vector == nil else {return nil}
         let p = outline.convert(pos,from:self)
         return outline.handles.firstIndex {hypot($0.x-p.x,$0.y-p.y)<7}
     }
@@ -456,6 +462,7 @@ class Canvas:PDFView,NSTextViewDelegate {
     override func mouseDown(with event:NSEvent) {
         if mode == "Select" {super.mouseDown(with:event);return}
         let pos = convert(event.locationInWindow,from:nil)
+        if vectorMode && editor == nil {vectorDown(pos);return}
         if let h = handle(pos) {
             drag = h
             start = rect
@@ -578,6 +585,7 @@ class Canvas:PDFView,NSTextViewDelegate {
         owner?.checkpoint()
     }
     @objc func layoutBox() {
+        if vector != nil {layoutVectors();return}
         guard let page = pageRef,let host = documentView,let bar = strip else {return}
         let crop = page.bounds(for:.cropBox)
         func local(_ x:CGFloat,_ y:CGFloat)->CGPoint {
@@ -588,7 +596,11 @@ class Canvas:PDFView,NSTextViewDelegate {
             let fontName = info["font"] as? String ?? "Helvetica"
             let font = style.face.flatMap{NSFont(name:$0,size:size*scaleFactor)} ?? preview.map { CTFontCreateWithGraphicsFont($0,size*scaleFactor,nil,nil) as NSFont } ?? NSFont(name:fontName,size:size*scaleFactor)
             var displayFont = font ?? NSFont.systemFont(ofSize:size*scaleFactor)
-            if info["sheet"] as? Bool == true,style.face == nil,
+            let hasOriginalMetrics = style.face == nil && info["originalShow"] as? Bool == true
+            if hasOriginalMetrics, let scale = info["scale"] as? Double {
+                var transform = CGAffineTransform(scaleX:scale,y:1)
+                displayFont = CTFontCreateCopyWithAttributes(displayFont,0,&transform,nil) as NSFont
+            } else if info["sheet"] as? Bool == true,style.face == nil,
                let old = info["text"] as? String,!old.isEmpty,let width = info["width"] as? Double,let originalSize = info["size"] as? Double {
                 let measured = (old as NSString).size(withAttributes:[.font:displayFont]).width
                 var factor = max(0.4,min(1.7,width*size*scaleFactor/(originalSize*max(0.01,measured))))
@@ -603,16 +615,37 @@ class Canvas:PDFView,NSTextViewDelegate {
             paragraph.minimumLineHeight = size*scaleFactor*style.leading
             paragraph.maximumLineHeight = paragraph.minimumLineHeight
             let ink = TextStyle.ink(style.color)
-            let attrs:[NSAttributedString.Key:Any] = [.font:displayFont,.foregroundColor:ink,.paragraphStyle:paragraph]
+            var attrs:[NSAttributedString.Key:Any] = [.font:displayFont,.foregroundColor:ink,.paragraphStyle:paragraph]
+            if hasOriginalMetrics {
+                attrs[.ligature] = 0
+                attrs[.kern] = 0
+            }
             e.typingAttributes = attrs
-            e.textStorage?.addAttributes(attrs,range:NSRange(location:0,length:e.string.utf16.count))
+            if let store = e.textStorage {
+                store.beginEditing()
+                store.setAttributes(attrs,range:NSRange(location:0,length:store.length))
+                if hasOriginalMetrics, let slots = info["slots"] as? [Double],
+                   let advances = info["advances"] as? [String:Double],let original = info["size"] as? Double {
+                    let letters = e.string.map(String.init)
+                    var index = 0
+                    for (i,letter) in letters.enumerated() {
+                        let length = letter.utf16.count
+                        defer {index += length}
+                        guard let advance = advances[letter],i+1 < letters.count else {continue}
+                        let target = letters.count == slots.count ? slots[i+1]-slots[i] : advance
+                        let measured = (letter as NSString).size(withAttributes:attrs).width
+                        store.addAttribute(.kern,value:target*scaleFactor*size/original-measured,range:NSRange(location:index,length:length))
+                    }
+                }
+                store.endEditing()
+            }
             e.backgroundColor = ink.brightnessComponent > 0.85 && ink.saturationComponent < 0.24 ? .darkGray : .white
             e.setFrameSize(NSSize(width:rect.width*scaleFactor+1,height:rect.height*scaleFactor))
             if let lm = e.layoutManager,let tc = e.textContainer {
                 lm.ensureLayout(for:tc)
                 rect.size.height = max(size*1.25,(lm.usedRect(for:tc).height+3)/scaleFactor)
             }
-            status.stringValue = String(format:"%@%@  %.1f pt",style.face ?? fontName,font == nil ? " (approx. preview)" : "",size)
+            status.stringValue = String(format:"%@%@  %.2f pt",style.face ?? fontName,font == nil ? " (approx. preview)" : "",size)
         } else {status.stringValue = String(format:"%.0f × %.0f pt",rect.width,rect.height)}
         let l = rect.minX,r = rect.maxX,t = rect.minY,b = rect.maxY
         points = [local(l,t),local(r,t),local(l,b),local(r,b),local(l,rect.midY),local(r,rect.midY)]
@@ -631,7 +664,22 @@ class Canvas:PDFView,NSTextViewDelegate {
         outline.setFrameOrigin(CGPoint(x:outline.frame.minX+a.x-corner.x,y:outline.frame.minY+a.y-corner.y))
         outline.handles = points.map{outline.convert($0,from:host)}
         outline.needsDisplay = true
-        editor?.frame = outline.bounds.insetBy(dx:5.5,dy:6)
+        if let e = editor {
+            var frame = outline.bounds.insetBy(dx:6,dy:6)
+            frame.size.width += 1
+            if style.face == nil,let baseline = info["baseline"] as? Double,
+               let em = info["size"] as? Double,let lm = e.layoutManager,lm.numberOfGlyphs>0 {
+                // TextKit's first line includes the font's own leading. Anchor
+                // the preview to the original PDF baseline, even on a slope.
+                let actual = lm.lineFragmentRect(forGlyphAt:0,effectiveRange:nil).minY
+                    + lm.location(forGlyphAt:0).y + e.textContainerOrigin.y
+                frame.origin.y += actual-baseline*size*scaleFactor/em
+            }
+            e.frame = frame
+        }
+        layoutStrip(bar)
+    }
+    func layoutStrip(_ bar:NSStackView) {
         bar.isHidden = owner?.space?.infoOn == true
         status.isHidden = bounds.width < 600
         for control in bar.arrangedSubviews.compactMap({$0 as? NSButton}) {
@@ -642,6 +690,7 @@ class Canvas:PDFView,NSTextViewDelegate {
         bar.autoresizingMask = [.minXMargin,.maxXMargin,isFlipped ? .minYMargin : .maxYMargin]
     }
     override func mouseDragged(with event:NSEvent) {
+        if vector != nil {vectorDrag(convert(event.locationInWindow,from:nil));return}
         if stroke != nil {extendMarkup(to:convert(event.locationInWindow,from:nil));return}
         guard let h = drag,let page = pageRef else {if mode=="Select" {super.mouseDragged(with:event)};return}
         resize(h,inFrame(location(convert(event.locationInWindow,from:nil),page)))
@@ -668,6 +717,7 @@ class Canvas:PDFView,NSTextViewDelegate {
         layoutBox()
     }
     override func mouseUp(with event:NSEvent) {
+        if vector != nil {vectorUp(convert(event.locationInWindow,from:nil));return}
         if stroke != nil {extendMarkup(to:convert(event.locationInWindow,from:nil));endMarkup();return}
         if mode=="Select" {super.mouseUp(with:event)}
         if drag != nil && dirty {owner?.checkpoint()}
@@ -677,7 +727,9 @@ class Canvas:PDFView,NSTextViewDelegate {
         guard let page = pageRef,let doc = owner,let bytes = document?.dataRepresentation() else {return}
         if !dirty {cancelEdit();return}
         var q = query
-        if let e = editor {
+        if vector != nil {
+            q["apply"] = true
+        } else if let e = editor {
             q["text"] = e.string
             q["size"] = size
             q["width"] = rect.width
@@ -692,7 +744,8 @@ class Canvas:PDFView,NSTextViewDelegate {
             let data = try engine(bytes,request(q,on:page))
             guard let output = PDFDocument(data:data),output.pageCount==doc.pdf.pageCount,doc.snapshot() else {throw Problem(message:"Could not save this change.")}
             let i = doc.pdf.index(for:page)
-            let location = info["sheet"] as? Bool == true ? onPage(CGPoint(x:rect.midX,y:rect.midY)) : nil
+            let location = vector != nil ? CGPoint(x:rect.midX,y:rect.midY) :
+                (info["sheet"] as? Bool == true ? onPage(CGPoint(x:rect.midX,y:rect.midY)) : nil)
             resetEdit()
             doc.pdf = output
             doc.refresh(i)
@@ -748,6 +801,10 @@ func engine(_ bytes:Data,_ query:[String:Any]) throws -> Data {
         Diagnostics.shared.record(process.terminationReason == .uncaughtSignal ? .engineSignal : .engineExit,
                                   code: Int(process.terminationStatus))
         throw Problem(message:"The local PDF editor could not run. Check the Folio installation.")
+    }
+    let magic = Data("FOLIO-FILE\n".utf8)
+    if result.starts(with:magic),["Create PDF","Export PDF"].contains(query["mode"] as? String ?? "") {
+        return Data(result.dropFirst(magic.count))
     }
     if let info = try? JSONSerialization.jsonObject(with:result) as? [String:Any] {
         if let message = info["error"] as? String {
